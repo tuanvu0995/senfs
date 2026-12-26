@@ -416,7 +416,8 @@ int senfs_mount(const struct senfs_bdev *dev, const struct senfs_mem *mem, const
     }
     /* The buffer for file data writes: as long as the longest run, or what memory there is for it. */
     fs->run_max = !dev->max_blocks ? 1 : dev->max_blocks < SENFS_MAX_RUN ? dev->max_blocks : SENFS_MAX_RUN;
-    for (fs->io_blocks = fs->run_max; !r && fs->io_blocks > 1; fs->io_blocks /= 2) {
+    fs->io_blocks = fs->run_max < SENFS_MAX_WRITE_RUN ? fs->run_max : SENFS_MAX_WRITE_RUN;
+    for (; !r && fs->io_blocks > 1; fs->io_blocks /= 2) {
         fs->iobuf = senfs_malloc(fs, (size_t)fs->io_blocks * SENFS_BLOCK_SIZE);
         if (fs->iobuf) break;
     }

@@ -67,7 +67,8 @@ uint32_t max_blocks;
 
 `read` and `write` move `count` consecutive blocks starting at the 64-bit block number `block`.
 `max_blocks` is the longest run the driver accepts: 0 means 1, and the library never asks for more than
-`SENFS_MAX_RUN` (64). The SenOS driver uses 32 (128 KiB). Only file data moves in runs: whole blocks of a
+`SENFS_MAX_RUN` (256). Writes are no longer than `SENFS_MAX_WRITE_RUN` (32), the length of the library's write
+buffer. The SenOS driver uses 256 (1 MiB). Only file data moves in runs: whole blocks of a
 file that lie one after the other on the device. Tree nodes, superblocks and the partial blocks at the ends of
 a read or write move one at a time.
 
@@ -250,8 +251,8 @@ it must know two things: `senfs_write` may succeed for data that only a later ca
 
 `cache_bytes` is the target size of the node cache (clean nodes are evicted above it), `dirty_bytes` the
 dirty cap. Each node takes 4136 bytes. Fixed memory per mount is about 20 KiB (the volume structure, eight
-small buffers, the hash table), plus the buffer file data is written from: `max_blocks` times 4 KiB (128 KiB
-at 32, 256 KiB at 64, nothing extra at 1). It is allocated at mount; when that fails the library tries half the
+small buffers, the hash table), plus the buffer file data is written from: `max_blocks` times 4 KiB, at most
+`SENFS_MAX_WRITE_RUN` of them (128 KiB from 32 up, nothing extra at 1). It is allocated at mount; when that fails the library tries half the
 size, down to none, and writes in shorter runs instead of failing the mount. Reads still use `max_blocks`.
 To these come the copies a savepoint keeps while one step runs (one node each for the
 dirty nodes that step changes, some tens at most). The cache is a target, not a hard limit: dirty nodes are

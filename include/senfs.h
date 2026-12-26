@@ -55,8 +55,10 @@ enum {
 
 #define SENFS_MAX_VALUE 995u    /* largest item value, bytes */
 
-/* The most blocks one device call moves, whatever max_blocks says. */
-#define SENFS_MAX_RUN 64u
+/* The most blocks one device call moves, whatever max_blocks says: reads go straight into the caller's buffer.
+ * Writes go through a buffer of the library's own, allocated at mount, and are shorter. */
+#define SENFS_MAX_RUN       256u
+#define SENFS_MAX_WRITE_RUN 32u
 
 /* Block device: blocks are 4096 bytes. read and write move the `count` consecutive blocks that start at
  * `block`, 1 <= count <= max_blocks, and return 0 or negative. A failed call says nothing about which of its

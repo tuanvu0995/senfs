@@ -207,14 +207,15 @@ static void test_caller_changes_buffer(void)
 {
     static uint8_t mine[N * 4096];
     uint64_t ino;
-    struct senfs *fs = start(64, &ino);       /* the whole file in one run */
-    size_t got;
+    struct senfs *fs = start(64, &ino);       /* the whole file in one read, its start in one write */
+    size_t got, first = SENFS_MAX_WRITE_RUN * 4096;
 
     memcpy(mine, data, sizeof(mine));
     d.scribble = mine;
     d.scribble_len = sizeof(mine);
-    CHECK(senfs_write(fs, ino, 0, mine, sizeof(mine)) == 0);
+    CHECK(senfs_write(fs, ino, 0, mine, first) == 0 && d.biggest == SENFS_MAX_WRITE_RUN);
     d.scribble = NULL;
+    CHECK(senfs_write(fs, ino, first, data + first, sizeof(data) - first) == 0);
     CHECK(read_all(fs, ino, &got) == 0 && got == sizeof(data) && d.errors == 0);
     CHECK(!memcmp(back, data, got));         /* the content from before the first change */
 
