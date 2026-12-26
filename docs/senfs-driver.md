@@ -121,6 +121,7 @@ the device).
 struct senfs_mount_opts o = {
     .cache_bytes = ...,          /* section 7 */
     .dirty_bytes = ...,
+    .wbuf_bytes = ...,           /* write buffer for small appends, 0: none (section 7) */
     .now = clock_ns,             /* nanoseconds since 1970, 0 when the clock is not set */
     .data_error = log_bad_block, /* optional: inode, offset, device block of a failed checksum */
 };
@@ -204,7 +205,7 @@ The library therefore keeps failures small:
 | a failure in the middle of a changing call: a tree node cannot be read or fails verification, no memory | the call returns the error and **undoes only itself**; every earlier operation, committed or not, is intact; the transaction stays open. A call of several steps (a large write, truncate, clone of a range, deleting a large file) keeps the steps that completed |
 | a data block fails its checksum, or the device cannot read it | the call that needed it (a read, or a write or truncate that keeps part of the block) returns `SENFS_ERR_IO` and the `data_error` hook is told; nothing else is affected. A failed read leaves no unverified data in the caller's buffer |
 | a commit fails before it writes anything (no memory, a tree node cannot be read) | the commit returns the error (a changing call that committed on its own returns it, and has not started the step); the transaction is as it was, stays open and can be committed again |
-| a write or flush fails during a commit | **sticky `SENFS_ERR_IO`**: what was not committed is lost, the volume takes no more changes |
+| a write or flush fails during a commit, or a write of the write buffer | **sticky `SENFS_ERR_IO`**: what was not committed is lost, the volume takes no more changes |
 | the device returns `SENFS_ERR_NODEV` anywhere | **sticky `SENFS_ERR_NODEV`**, the same |
 | the commit finds its allocation metadata damaged | **sticky `SENFS_ERR_NEEDS_REPAIR`**, the same; run `senfs repair` from the host |
 
@@ -240,6 +241,12 @@ Measured commit sizes are in section 7 (`test_limits`); what checksums add per c
 [senfs-design.md section 10](senfs-design.md#10-checksums-and-scrub).
 
 ## 7. Memory settings
+
+`wbuf_bytes` is the write buffer
+([senfs-design.md, "Write buffer"](senfs-design.md#write-buffer)): 512 KiB gives four slots of 128 KiB, 128 KiB
+two of 64 KiB. It comes from the memory hooks at mount and is not counted in `cache_bytes`. A driver that sets
+it must know two things: `senfs_write` may succeed for data that only a later call sends to the device, and
+`senfs_read` may write.
 
 `cache_bytes` is the target size of the node cache (clean nodes are evicted above it), `dirty_bytes` the
 dirty cap. Each node takes 4136 bytes. Fixed memory per mount is about 20 KiB (the volume structure, eight

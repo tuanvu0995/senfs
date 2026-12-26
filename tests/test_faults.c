@@ -73,6 +73,7 @@ static int try_mount(uint32_t flags, uint64_t max_gen, struct senfs **fs)
     struct senfs_mem mem = test_mem();
     struct senfs_mount_opts o = { .flags = flags, .cache_bytes = 1, .max_generation = max_gen };
 
+    test_cache_opts(&o);
     *fs = NULL;
     return senfs_mount(&dev, &mem, &o, fs);
 }

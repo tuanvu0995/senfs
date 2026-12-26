@@ -37,6 +37,7 @@ static struct senfs *mount_dev(struct senfs_bdev dev, uint64_t dirty_bytes, uint
     struct senfs_mount_opts o = { .flags = flags, .cache_bytes = 8 * dirty_bytes, .dirty_bytes = dirty_bytes };
     struct senfs *fs = NULL;
 
+    test_cache_opts(&o);
     return senfs_mount(&dev, &mem, &o, &fs) ? NULL : fs;
 }
 
@@ -138,6 +139,12 @@ static uint64_t probe(struct senfs *fs)
     for (size_t n = CHUNK; n >= 4096; n = n > 4096 ? 4096 : 0) {
         while (!senfs_write(fs, ino, off, zeros, n)) off += n;
     }
+    struct senfs_attr a = { 0 };
+
+    /* The size, not the sum: a refused write keeps the steps it had completed, and with a write buffer a
+     * write of a few blocks can be two steps. */
+    CHECK(senfs_getattr(fs, ino, &a) == 0 && a.size >= off);
+    off = a.size;
     CHECK(senfs_unlink(fs, ROOT, "probe", 5, 0) == 0);
     CHECK(senfs_sync(fs) == 0);
     return off / 4096;

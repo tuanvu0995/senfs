@@ -139,6 +139,8 @@ int senfs_read(struct senfs *fs, uint64_t ino, uint64_t off, void *buf, size_t l
     if (senfs_type(a.mode) == SENFS_S_IFDIR) return SENFS_ERR_ISDIR;
     if (senfs_type(a.mode) != SENFS_S_IFREG) return SENFS_ERR_INVAL;
     if (off >= a.size) return 0;
+    r = senfs_wb_flush(fs, ino);
+    if (r) return r;
     if (len > a.size - off) len = (size_t)(a.size - off);
     while (done < len) {
         uint64_t pos = off + done, b = pos / BLOCK;
@@ -233,6 +235,7 @@ int senfs_write(struct senfs *fs, uint64_t ino, uint64_t off, const void *buf, s
     const uint8_t *src = buf;
     struct senfs_attr a;
     size_t done = 0;
+    bool buffered;
     int r = senfs_getattr(fs, ino, &a);
 
     if (r) return r;
@@ -241,6 +244,10 @@ int senfs_write(struct senfs *fs, uint64_t ino, uint64_t off, const void *buf, s
     if (off > SENFS_MAX_FILE_SIZE || len > SENFS_MAX_FILE_SIZE - off) return SENFS_ERR_FBIG;
     if (len) r = clear_beyond_end(fs, &a, off + len);
     if (r) return r;
+    /* Small writes go through the write buffer where they can. A large one replaces blocks as it likes. */
+    buffered = fs->wb_n && len < (size_t)fs->wb_cap * BLOCK;
+    if (!buffered) r = senfs_wb_close(fs, ino);
+    if (r) return r;
     while (done < len) {
         uint64_t pos = off + done, b = pos / BLOCK, last = (off + len - 1) / BLOCK, nb = last - b + 1;
         uint64_t old, run, start, got, unmapped;
@@ -248,6 +255,15 @@ int senfs_write(struct senfs *fs, uint64_t ino, uint64_t off, const void *buf, s
         size_t step = 0;
 
         if (nb > SENFS_STEP_BLOCKS) nb = SENFS_STEP_BLOCKS;
+        if (buffered) {
+            r = senfs_wb_write(fs, ino, pos, src + done, len - done, &step);
+            if (r) return r;
+            if (step) {
+                done += step;
+                continue;
+            }
+            nb = 1;                          /* a block on the device; what follows may be appended */
+        }
         /* Look first: a step into a hole replaces nothing and needs far less than an overwrite. The
          * reservation may commit, which does not change the mapping, so it is looked up again after. */
         r = senfs_map_lookup(fs, ino, b, &old, &run);
@@ -306,6 +322,8 @@ int senfs_truncate_finish(struct senfs *fs, uint64_t ino, uint64_t first)
     uint8_t kind;
     int r;
 
+    r = senfs_wb_close(fs, ino);
+    if (r) return r;
     for (;;) {
         r = senfs_fs_reserve(fs, 3, 5, 2, 0, true);
         if (!r) r = senfs_getattr(fs, ino, &a);
@@ -337,6 +355,7 @@ int senfs_truncate(struct senfs *fs, uint64_t ino, uint64_t size)
     uint8_t kind;
     int r = senfs_getattr(fs, ino, &a);
 
+    if (!r) r = senfs_wb_close(fs, ino);
     if (!r && size >= a.size) r = clear_beyond_end(fs, &a, size);
     if (!r) r = senfs_fs_reserve(fs, 4, 8, 2, 1, true);
     if (!r) r = senfs_getattr(fs, ino, &a);
@@ -395,6 +414,9 @@ int senfs_clone_range(struct senfs *fs, uint64_t src, uint64_t src_off, uint64_t
     nblocks = (len + BLOCK - 1) / BLOCK;
     if (src == dst && sb < db + nblocks && db < sb + nblocks) return SENFS_ERR_INVAL;      /* overlap */
     if (len) r = clear_beyond_end(fs, &d, end);
+    /* Blocks of a slot are written again in place: they must not be shared, nor released. */
+    if (!r) r = senfs_wb_close(fs, src);
+    if (!r) r = senfs_wb_close(fs, dst);
     if (r) return r;
 
     while (i < nblocks) {

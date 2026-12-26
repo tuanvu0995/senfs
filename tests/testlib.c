@@ -440,6 +440,9 @@ void wl_reverted(struct workload *w, struct senfs *fs)
 
 void test_cache_opts(struct senfs_mount_opts *o)
 {
+    const char *wbuf = getenv("SENFS_TEST_WBUF");           /* bytes of write buffer */
+
+    if (wbuf) o->wbuf_bytes = strtoull(wbuf, NULL, 0);
     if (!getenv("SENFS_TEST_MIN_CACHE")) return;
     o->cache_bytes = 1;                                      /* raised to the minimum: 64 nodes */
     o->dirty_bytes = 1;                                      /* 8 nodes */

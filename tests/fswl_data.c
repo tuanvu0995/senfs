@@ -21,6 +21,8 @@ static void resync_file(struct fswl *w, struct fsm_node *n)
     size_t got = 0;
     bool ok;
 
+    /* A volume that has shut itself shows its last commit; the caller of the workload checks that. */
+    if (senfs_error(w->fs)) return;
     fswl_quiet(w, true);
     ok = senfs_getattr(w->fs, n->ino, &a) == 0;
     if (ok) {

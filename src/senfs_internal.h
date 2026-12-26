@@ -123,6 +123,18 @@ struct senfs_undo {
     uint8_t d[SENFS_BLOCK_SIZE];
 };
 
+/* One run of blocks of the write buffer (wbuf.c); free while got is 0. */
+#define SENFS_WB_SLOTS 4u
+struct senfs_wslot {
+    uint64_t ino;
+    uint64_t first;                          /* file block that `start` holds */
+    uint64_t start;                          /* device block */
+    uint32_t got, used;                      /* blocks allocated, of them mapped */
+    uint32_t lo, hi;                         /* blocks [lo, hi) are not written yet; lo >= hi: none */
+    uint64_t stamp;                          /* last use, to pick the slot to close */
+    uint8_t *data;
+};
+
 struct senfs {
     struct senfs_bdev dev;
     struct senfs_mem mem;
@@ -196,6 +208,13 @@ struct senfs {
     uint64_t replay_rounds;                 /* of the last replay */
     /* A "no space" that commits could not help, so that repeating the call does not commit again (tx.c). */
     uint64_t refused_generation, refused_want;
+
+    /* Write buffer (wbuf.c). */
+    struct senfs_wslot wb[SENFS_WB_SLOTS];
+    unsigned wb_n;                           /* slots; 0: no buffer */
+    uint32_t wb_cap;                         /* blocks per slot */
+    uint32_t wb_epoch;                       /* counts slots closed, for those that hold one */
+    uint64_t wb_stamp;
 
     /* Savepoint of the running operation (save.c). */
     struct {
@@ -325,6 +344,10 @@ int senfs_bt_delete(struct senfs *fs, struct senfs_tree *t, const struct senfs_k
 int senfs_bt_put(struct senfs *fs, struct senfs_tree *t, const struct senfs_key *k, const void *val,
                  uint32_t len);
 int senfs_bt_create(struct senfs *fs, struct senfs_tree *t);
+/* Change bytes [at, at + len) of the value of an item that the open transaction has written. No block is
+ * allocated and nothing is read from the device. */
+int senfs_bt_poke(struct senfs *fs, struct senfs_tree *t, const struct senfs_key *k, uint32_t at, const void *val,
+                  uint32_t len);
 
 /* alloc.c */
 void senfs_rlist_free(struct senfs *fs, struct senfs_rlist *l);
@@ -414,6 +437,8 @@ int senfs_truncate_finish(struct senfs *fs, uint64_t ino, uint64_t first);
 static inline bool senfs_has_csum(const struct senfs *fs) { return fs->w.trees[SENFS_T_CSUM].exists; }
 int senfs_csum_add(struct senfs *fs, uint64_t start, uint64_t n, const uint32_t *crc);
 int senfs_csum_del(struct senfs *fs, uint64_t start, uint64_t n);
+/* Replace the checksums of blocks that got theirs in the open transaction. */
+int senfs_csum_set(struct senfs *fs, uint64_t start, uint64_t n, const uint32_t *crc);
 /* The stored checksum of a block in tree `t` (working or committed). SENFS_ERR_NOENT when there is none. */
 int senfs_csum_lookup(struct senfs *fs, struct senfs_tree *t, uint64_t block, uint32_t *crc);
 /* Does the block hold what its checksum says? 0 yes (or the volume has none), 1 no, negative: the checksum
@@ -425,6 +450,16 @@ int senfs_data_bad(struct senfs *fs, uint64_t ino, uint64_t offset, uint64_t blo
  * read or that fails its checksum is reported. */
 int senfs_data_read(struct senfs *fs, uint64_t ino, uint64_t offset, uint64_t block, uint8_t *buf);
 static inline void senfs_csum_forget(struct senfs *fs) { fs->cs_n = 0; }
+
+/* wbuf.c: the write buffer. Flush writes what slots of `ino` (0: all) hold; close also frees them. Neither is
+ * called inside an atomic step. senfs_wb_drop forgets the slots of a transaction that is thrown away. */
+void senfs_wb_init(struct senfs *fs, uint64_t bytes);
+void senfs_wb_destroy(struct senfs *fs);
+void senfs_wb_drop(struct senfs *fs);
+unsigned senfs_wb_open(const struct senfs *fs);
+int senfs_wb_flush(struct senfs *fs, uint64_t ino);
+int senfs_wb_close(struct senfs *fs, uint64_t ino);
+int senfs_wb_write(struct senfs *fs, uint64_t ino, uint64_t off, const uint8_t *src, size_t len, size_t *done);
 
 /* fscheck.c: the file tree part of the checker, driven by check.c for every item in key order. */
 struct senfs_fsck;

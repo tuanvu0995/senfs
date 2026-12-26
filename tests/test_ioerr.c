@@ -102,6 +102,7 @@ static struct senfs *mount_tiny(void)
                                   .committed = files ? fswl_committed : NULL, .committed_ctx = &fw };
     struct senfs *fs = NULL;
 
+    test_cache_opts(&o);
     return senfs_mount(&dev, &mem, &o, &fs) ? NULL : fs;
 }
 

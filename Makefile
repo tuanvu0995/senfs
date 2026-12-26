@@ -26,7 +26,7 @@ FAULT_RUNS ?= 120
 LIB_SRCS := $(wildcard src/*.c)
 LIB_HDRS := $(wildcard include/*.h src/*.h tests/*.h)
 HELPERS  := $(addprefix tests/,testlib.c testdev.c fsmodel.c fswl.c fswl_data.c)
-TESTS    := test_unit test_crc32c test_csum test_files test_faults test_runs test_grow test_fsmodel test_model test_crash test_corrupt test_enospc test_ioerr test_repair test_limits test_full test_golden test_commit
+TESTS    := test_unit test_crc32c test_csum test_files test_faults test_runs test_grow test_fsmodel test_model test_crash test_corrupt test_enospc test_ioerr test_repair test_limits test_full test_golden test_commit test_wbuf
 GOLDEN   := tests/golden-v1.simg
 
 all: $(BUILD)/senfs $(TESTS:%=$(BUILD)/%) $(TESTS:%=$(BUILD)/san/%)
@@ -97,6 +97,7 @@ define run_tests
 	$(1)/test_limits $(SEED)
 	$(1)/test_full $(SEED)
 	$(1)/test_golden $(GOLDEN)
+	$(1)/test_wbuf
 endef
 
 # The same random tests on volumes made without data checksums.
@@ -122,6 +123,27 @@ define run_single_blocks
 	SENFS_TEST_MAX_BLOCKS=1 $(1)/test_ioerr $(SEED) $(FAULT_RUNS)
 endef
 
+# ... and the tests that work with files again with a write buffer: one of the size a driver gives, one of a
+# single slot of two blocks, and one with the smallest node cache.
+define run_with_buffer
+	SENFS_TEST_WBUF=524288 $(1)/test_files
+	SENFS_TEST_WBUF=524288 $(1)/test_faults
+	SENFS_TEST_WBUF=524288 $(1)/test_fsmodel $(SEED) $(FS_OPS)
+	SENFS_TEST_WBUF=524288 $(1)/test_crash $(SEED) $(CRASH_OPS)
+	SENFS_TEST_WBUF=524288 $(1)/test_corrupt $(SEED) $(CASES)
+	SENFS_TEST_WBUF=524288 $(1)/test_enospc $(SEED) $(ROUNDS)
+	SENFS_TEST_WBUF=524288 $(1)/test_ioerr $(SEED) $(FAULT_RUNS)
+	SENFS_TEST_WBUF=524288 $(1)/test_repair $(SEED)
+	SENFS_TEST_WBUF=524288 $(1)/test_full $(SEED)
+	SENFS_TEST_WBUF=8192 $(1)/test_fsmodel $(SEED) $(FS_OPS)
+	SENFS_TEST_WBUF=8192 $(1)/test_crash $(SEED) $(CRASH_OPS)
+	SENFS_TEST_WBUF=8192 $(1)/test_enospc $(SEED) $(ROUNDS)
+	SENFS_TEST_WBUF=8192 $(1)/test_ioerr $(SEED) $(FAULT_RUNS)
+	SENFS_TEST_WBUF=131072 SENFS_TEST_MIN_CACHE=1 $(1)/test_fsmodel $(SEED) $(FS_OPS)
+	SENFS_TEST_WBUF=131072 SENFS_TEST_MIN_CACHE=1 $(1)/test_crash $(SEED) $(CRASH_OPS)
+	SENFS_TEST_WBUF=131072 SENFS_TEST_NO_CSUM=1 $(1)/test_crash $(SEED) $(CRASH_OPS)
+endef
+
 # On an ARM64 build machine also the library as a kernel builds it: both checksum versions behind the switch
 # (every processor that runs this has the instructions, or the run stops with an illegal instruction).
 ifneq ($(filter arm64 aarch64,$(shell uname -m)),)
@@ -139,6 +161,8 @@ test: all freestanding test-tool $(SWITCH_TEST)
 	$(call run_without_checksums,$(BUILD))
 	$(call run_min_cache,$(BUILD))
 	$(call run_single_blocks,$(BUILD))
+	$(call run_with_buffer,$(BUILD))
+	$(call run_with_buffer,$(BUILD)/san)
 	@echo "senfs: all tests passed"
 
 # Rewrites the golden image. Only for a new format version: an existing golden file must never change.
@@ -156,10 +180,17 @@ $(BUILD)/measure: tests/measure.c $(HELPERS) $(LIB_OBJS)
 measure: $(BUILD)/measure
 	$(BUILD)/measure
 
+# Not a test: what small appends cost in device commands.
+$(BUILD)/bench_write: tests/bench_write.c $(HELPERS) $(LIB_OBJS)
+	$(HOSTCC) $(CFLAGS) $^ -o $@
+
+bench-write: $(BUILD)/bench_write
+	$(BUILD)/bench_write
+
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all tool test test-tool golden measure freestanding clean
+.PHONY: all tool test test-tool golden measure bench-write freestanding clean
 
 # Keep the object files between runs.
 .SECONDARY:

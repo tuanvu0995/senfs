@@ -23,6 +23,7 @@ static void mount_it(uint32_t hash_bits)
     struct senfs_mem mem = test_mem();
     struct senfs_mount_opts o = { .cache_bytes = 128 * 4096, .now = tick, .test_hash_bits = hash_bits };
 
+    test_cache_opts(&o);
     REQUIRE(senfs_mount(&dev, &mem, &o, &fs) == 0);
     REQUIRE(senfs_tx_begin(fs) == 0);
     REQUIRE(senfs_recover(fs) == 0);
@@ -527,6 +528,7 @@ static void test_symlink_delete(void)
     memdev_init(&m, BLOCKS);
     REQUIRE(mkfs_default(&m) == 0);
     dev = memdev_bdev(&m);
+    test_cache_opts(&o);
     REQUIRE(senfs_mount(&dev, &mem, &o, &fs) == 0);
     REQUIRE(senfs_tx_begin(fs) == 0);
     for (int i = 0; i < LINKS; i++) {

@@ -100,7 +100,8 @@ bool fs_equals(struct senfs *fs, struct model *m);
 long fs_check(struct senfs *fs, const char *tag, struct senfs_check_result *res);
 int mkfs_default(struct memdev *m);
 /* One configuration of the suite runs with the smallest node cache and dirty cap the library accepts
- * (SENFS_TEST_MIN_CACHE in the environment): this sets them in the mount options then. */
+ * (SENFS_TEST_MIN_CACHE in the environment), others with a write buffer (SENFS_TEST_WBUF, in bytes): this sets
+ * both in the mount options. */
 void test_cache_opts(struct senfs_mount_opts *o);
 
 /* A random workload on the test tree with its reference map. `committed` is the map as of the last

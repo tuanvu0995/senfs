@@ -23,8 +23,8 @@ anything you care about.** The on-disk format has a version number (1); the code
 - No snapshots, compression, encryption or quotas, and one copy of each block: damage is detected, not healed.
 - Volumes can grow but not shrink.
 - One lock per volume: the library is single-threaded and the caller serialises every call.
-- Small writes are slow: each one goes to newly allocated blocks while the call runs, so a program that
-  appends a little at a time pays several device writes per block and leaves its file in many pieces.
+- Small writes at random places are slow: each goes to newly allocated blocks while the call runs. Small
+  appends are joined by the write buffer, if the host turns it on (`wbuf_bytes`).
 - The checker and repair need memory per block of the volume.
 - It has been tested by its own tests and, under SenOS, mostly in virtual machines. It has no history of use
   on real disks.

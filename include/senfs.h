@@ -15,7 +15,8 @@
  *    call on it, reads included. senfs_probe and senfs_mkfs take a device, not a volume, and need nobody
  *    else to use that device meanwhile.
  *  - Blocking. Any call may read from the device. A call that changes something may also write to it and
- *    may commit, which flushes it twice; so may senfs_tx_commit and senfs_sync, always.
+ *    may commit, which flushes it twice; so may senfs_tx_commit and senfs_sync, always. With a write buffer
+ *    senfs_read may write too: what is buffered for the file, before it reads it.
  *  - Results. 0, or a negative SENFS_ERR_* value (the numbers are those of errno
  *    where one exists). SENFS_ERR_NOSPC and argument errors are decided before
  *    anything changes. A call that fails later undoes only itself: operations that succeeded before it,
@@ -100,6 +101,11 @@ struct senfs_mount_opts {
     uint32_t flags;
     uint64_t cache_bytes;                   /* node cache target, 0: 32 MiB */
     uint64_t dirty_bytes;                   /* dirty nodes that force an early commit, 0: 16 MiB */
+    /* Memory for joining small appends in the library (at most 4 runs of 256 KiB), taken at mount; 0: no
+     * buffer. With it, senfs_write may succeed for data that reaches the device later: at the latest at the
+     * next commit. If that write fails, the volume takes no more changes (senfs_error). Without the memory
+     * the volume is mounted without the buffer. */
+    uint64_t wbuf_bytes;
     uint64_t max_generation;                /* 0: newest; else newest state with generation <= this */
     int64_t (*now)(void *ctx);              /* clock for timestamps, nanoseconds since 1970; NULL: time 0 */
     void *now_ctx;
@@ -141,6 +147,7 @@ struct senfs_info {
     uint64_t data_errors;                   /* data blocks reported to data_error since mount */
     uint64_t csum_nodes;                    /* nodes of the checksum tree (0 without the feature) */
     bool data_csum;                         /* the volume has data checksums */
+    uint64_t wbuf_bytes;                    /* memory the write buffer holds */
     uint8_t uuid[16];
     char label[32];
     bool read_only;
@@ -298,8 +305,9 @@ struct senfs_dirent {
 };
 int senfs_readdir(struct senfs *fs, uint64_t dir, struct senfs_dir_cursor *cur, struct senfs_dirent *out);
 
-/* File data. read returns fewer bytes at end of file; holes read as zeros. write always goes to newly
- * allocated blocks; a large write is several atomic steps, each of which also updates the size. */
+/* File data. read returns fewer bytes at end of file; holes read as zeros. write never changes a block of the
+ * last commit: it goes to newly allocated blocks. A large write is several atomic steps, each of which also
+ * updates the size. "No space" is always the answer of the write itself, also with a write buffer. */
 int senfs_read(struct senfs *fs, uint64_t ino, uint64_t off, void *buf, size_t len, size_t *got);
 int senfs_write(struct senfs *fs, uint64_t ino, uint64_t off, const void *buf, size_t len);
 /* Make everything durable: commit and open the next transaction. */

@@ -45,6 +45,7 @@ static struct senfs *mount_img(struct memdev *m, uint32_t flags)
     struct senfs_mount_opts o = { .flags = flags };
     struct senfs *fs = NULL;
 
+    test_cache_opts(&o);
     return senfs_mount(&dev, &mem, &o, &fs) ? NULL : fs;
 }
 

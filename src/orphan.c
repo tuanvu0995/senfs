@@ -20,6 +20,8 @@ int senfs_reap(struct senfs *fs, uint64_t ino)
     if (!r) r = senfs_getattr(fs, ino, &a);
     if (r) return r;
     if (kind != SENFS_ORPHAN_DELETE || a.nlink) return SENFS_ERR_INVAL;
+    r = senfs_wb_close(fs, ino);
+    if (r) return r;
     for (;;) {
         r = senfs_fs_reserve(fs, 3, 5, 2, 0, true);
         if (!r) r = senfs_getattr(fs, ino, &a);

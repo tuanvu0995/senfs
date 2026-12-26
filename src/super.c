@@ -526,6 +526,7 @@ int senfs_mount(const struct senfs_bdev *dev, const struct senfs_mem *mem, const
     }
     fs->w = fs->c;
     fs->reserve_blocks = senfs_reserve_for(fs->total_blocks);
+    if (!fs->read_only && !fs->no_tx) senfs_wb_init(fs, opts->wbuf_bytes);
     senfs_alloc_reset(fs, false);
     *out = fs;
     return 0;
@@ -536,6 +537,7 @@ void senfs_unmount(struct senfs *fs)
     struct senfs_mem mem = fs->mem;
 
     senfs_save_release(fs);
+    senfs_wb_destroy(fs);
     senfs_cache_destroy(fs);
     senfs_mfree(fs, fs->item_a);
     senfs_mfree(fs, fs->item_b);
@@ -579,6 +581,7 @@ void senfs_stat(const struct senfs *fs, struct senfs_info *out)
     out->csum_nodes = out->data_csum ? fs->c.trees[SENFS_T_CSUM].nodes : 0;
     memcpy(out->uuid, fs->uuid, 16);
     memcpy(out->label, fs->label, sizeof(out->label));
+    out->wbuf_bytes = (uint64_t)fs->wb_n * fs->wb_cap * SENFS_BLOCK_SIZE;
     out->tx_changed = fs->tx_changed;
     out->read_only = fs->read_only;
     out->tx_open = fs->tx_open;

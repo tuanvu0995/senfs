@@ -135,6 +135,32 @@ int senfs_csum_del(struct senfs *fs, uint64_t start, uint64_t n)
     return r ? r : cs_join(fs, right);
 }
 
+int senfs_csum_set(struct senfs *fs, uint64_t start, uint64_t n, const uint32_t *crc)
+{
+    uint8_t *w = fs->cs_work;
+    uint64_t end = start + n, s;
+    uint32_t len;
+    int r;
+
+    if (!senfs_has_csum(fs)) return 0;
+    senfs_csum_forget(fs);
+    while (start < end) {
+        struct senfs_key key = { 0, SENFS_ITEM_CSUM, 0 };
+        uint32_t k;
+
+        r = cs_get(fs, csum_tree(fs), start, SENFS_LE, &s, &len, w);
+        if (!r && s + len <= start) r = SENFS_ERR_CORRUPT;
+        if (r) return r == SENFS_ERR_NOENT ? SENFS_ERR_CORRUPT : r;
+        k = (uint32_t)((end < s + len ? end : s + len) - start);
+        for (uint32_t i = 0; i < k; i++) senfs_put32(w + i * 4, *crc++);
+        key.off = s;
+        r = senfs_bt_poke(fs, csum_tree(fs), &key, (uint32_t)(start - s) * 4, w, k * 4);
+        if (r) return r;
+        start += k;
+    }
+    return 0;
+}
+
 int senfs_csum_lookup(struct senfs *fs, struct senfs_tree *t, uint64_t block, uint32_t *crc)
 {
     bool working = t == csum_tree(fs);

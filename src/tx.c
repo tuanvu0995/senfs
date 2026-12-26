@@ -17,6 +17,7 @@ static void rollback(struct senfs *fs)
     senfs_save_release(fs);
     senfs_cache_drop_dirty(fs);
     senfs_csum_forget(fs);
+    senfs_wb_drop(fs);
     fs->w = fs->c;
     senfs_alloc_reset(fs, false);
     fs->tx_changed = false;
@@ -67,6 +68,14 @@ static int commit(struct senfs *fs, int force)
 
     if (fs->sticky) return senfs_give_up(fs, fs->sticky);
     if (!fs->tx_changed && force != FORCE_ALWAYS && !(force == FORCE_PENDING && fs->w.pending_items)) return 0;
+
+    /* 0. What the write buffer holds: the metadata about to be committed points at it. A failed write has
+     * shut the volume; without memory the transaction stays as it is. */
+    r = senfs_wb_close(fs, 0);
+    if (r) {
+        if (!fs->sticky) fs->commit_failures++;
+        return r;
+    }
 
     /* 1. Bring the trees up to date. This changes nodes only in memory, under a savepoint of its own: if
      * it fails (no memory, a tree node that cannot be read) the transaction is as it was and the commit
@@ -169,7 +178,7 @@ int senfs_tx_abort(struct senfs *fs)
 static uint64_t want_for(const struct senfs *fs, uint64_t need, uint64_t frees, bool releasing, uint64_t a,
                          uint64_t f)
 {
-    return need + 2 * senfs_bt_cost(&fs->w.trees[SENFS_T_ROOT]) + 3 * commit_need(fs, a + need, f + frees) +
+    return need + 2 * senfs_bt_cost(&fs->w.trees[SENFS_T_ROOT]) + 3 * commit_need(fs, a + need, f + frees + senfs_wb_open(fs)) +
            (releasing ? 0 : fs->reserve_blocks);
 }
 
@@ -190,7 +199,7 @@ uint64_t senfs_tx_avail(const struct senfs *fs)
 {
     uint64_t need = senfs_fs_need(fs, 3, 3, 0, 1);
     uint64_t kept = need - 1 + 2 * senfs_bt_cost(&fs->w.trees[SENFS_T_ROOT]) +
-                    3 * commit_need_with(fs, 0, need, need) + fs->reserve_blocks + SENFS_COMMIT_CHURN + fs->tx_alloc;
+                    3 * commit_need_with(fs, 0, need, need + fs->wb_n) + fs->reserve_blocks + SENFS_COMMIT_CHURN + fs->tx_alloc;
 
     if (fs->c.free_blocks <= kept) return 0;
     kept = fs->c.free_blocks - kept;
@@ -222,6 +231,13 @@ int senfs_tx_reserve(struct senfs *fs, uint64_t need, uint64_t frees, bool relea
         int force = FORCE_PENDING;
 
         if (avail >= want) break;
+        /* Slots hold room in advance and closing them changes what is asked: first that, then look again. */
+        if (senfs_wb_open(fs)) {
+            r = senfs_wb_close(fs, 0);
+            if (r) return r;
+            attempt--;
+            continue;
+        }
         /* The same or more was refused at this generation and nothing has changed since. */
         if (!fs->tx_changed && fs->c.generation == fs->refused_generation && want >= fs->refused_want) {
             return SENFS_ERR_NOSPC;

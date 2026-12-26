@@ -189,7 +189,7 @@ One transaction is open at a time: `senfs_tx_begin`, operations, `senfs_tx_commi
   too: if that fails, the transaction is as it was and can be committed again.
 - **Sticky errors.** Three things cannot be undone, and then the volume stops taking changes until it is
   mounted again, `senfs_error` says why, and what was not committed is lost: a write or flush that fails
-  during a commit (`SENFS_ERR_IO`; the device may hold the old generation or the new one, both complete,
+  during a commit, or a write of the write buffer (`SENFS_ERR_IO`; the device may hold the old generation or the new one, both complete,
   and blocks of the new one half written), a device that reports it is gone (`SENFS_ERR_NODEV`), and
   allocation metadata found damaged by a commit (`SENFS_ERR_NEEDS_REPAIR`). Reads keep working.
 
@@ -310,7 +310,65 @@ a hundred blocks free although it uses a handful.
 up to 992 bytes; the names that share one hash must fit in one item of 995 bytes (three names of 255 bytes;
 otherwise the operation is refused with `SENFS_ERR_OVERFLOW`, which a 64-bit hash makes a theoretical case);
 all names of one inode inside one directory must fit in one item (`SENFS_ERR_MLINK`); files up to
-2^63 - 4096 bytes; timestamps are signed 64-bit nanoseconds. File data is not cached by the library.
+2^63 - 4096 bytes; timestamps are signed 64-bit nanoseconds. File data is not cached by the library; the only
+data it holds back is in the write buffer.
+
+### Write buffer
+
+Without it every write goes to the device while the call runs, into newly allocated blocks: a program that
+appends 1 KiB at a time makes the library read and write each block four times, each time at a new place,
+and the file ends up in one piece per block. With `wbuf_bytes` in the mount options (`wbuf.c`) small
+appends are joined in memory and leave as one write per run of blocks.
+
+**Slots.** The memory is at most four slots, taken at mount; if it cannot be had, the volume is mounted
+without the buffer. A slot is a run of contiguous device blocks, allocated by the open transaction, for the
+end of one file. The blocks that hold data are mapped into the file at once, with extent item, size and
+checksum items like any written data; only their content is still in memory and their checksums are
+placeholders. The rest of the run is allocated and not mapped: room for what comes next. A file's first run
+is what the write needs, each following one twice the last, up to the slot; so a small file takes no more
+than it needs, and files appended in turns still get long runs. Nothing in the format changes.
+
+**What is buffered.** A write shorter than a slot, where it appends to the file (it starts beyond the last
+block the file reaches) or changes blocks that are still in a slot. No committed state refers to a slot's
+blocks, so they may be written at any time and again. Everything else is written the ordinary way; of a
+write that begins in a block already on the device, that block is, and the rest is buffered.
+
+**Flush and close.** A flush writes the changed blocks of a slot and sets their checksums. It allocates
+nothing: space, extent, checksum and free-space entries were all reserved by the write that put the data
+there, so "no space" is the write's answer and a flush cannot fail for it. A close flushes, releases the
+unmapped blocks and frees the slot. Both happen only between atomic steps, never inside one, and end the
+savepoint, so a later operation that fails does not undo them.
+
+| When | What happens |
+|---|---|
+| any commit: `senfs_sync`, `senfs_tx_commit`, `senfs_grow`, the library's own early commits | every slot is closed first, so committed metadata never points at unwritten data and the order of operations after a power cut is as without the buffer |
+| `senfs_read` of the file | its slots are flushed, then read from the device; they stay |
+| `senfs_setattr` with a size (truncate), `senfs_reap` and whatever deletes through it, `senfs_recover`, `senfs_clone_range` and `senfs_clone_file` (source and destination), a `senfs_write` of a slot's length or more | the file's slots are closed first: its blocks are about to be released, shared or replaced |
+| a reservation that does not fit | every slot is closed, then the reservation is tried again, then the answer is `SENFS_ERR_NOSPC` |
+| all four slots in use and another run wanted | the one unused longest is closed |
+| `senfs_tx_abort`, a volume that shuts itself | slots are forgotten with the rest of the transaction |
+
+A commit cannot recurse into itself through a close: a close allocates no block and dirties no node that is
+not dirty already (the checksum items are changed in place, `senfs_bt_poke`), so it asks for no commit. It
+can need a little memory to record the released blocks; without it the commit fails with `SENFS_ERR_NOMEM`
+before writing and can be tried again. `senfs_getattr`, the directory calls and the extended attributes see
+the newest state without any of this. Scrub and check read the committed state only.
+
+**Errors.** A write that was buffered has reported success before its data reached the device, as a write
+on Linux does. If the flush fails, the volume takes no more changes (`SENFS_ERR_IO`, as for a failed
+commit): reads show the last commit, and `senfs_sync` and every later change report the error.
+
+**What it gains**, counted by `make bench-write` (a file written front to back with a commit about every 5 s
+of data; the speeds are estimates from the counts, for a USB stick):
+
+| 100 MiB written in pieces of | write commands | pieces of the file | estimate |
+|---|---|---|---|
+| 1 KiB, no buffer | 104,055 (and 76,800 reads) | 25,600 | 0.6 MB/s |
+| 1 KiB, 512 KiB buffer | 1,367 | 120 | 11.8 MB/s |
+| 4 KiB, no buffer | 25,990 | 331 | 2.9 MB/s |
+| 4 KiB, 512 KiB buffer | 941 | 52 | 13.0 MB/s |
+
+Small writes at random places gain nothing.
 
 ## 10. Checksums and scrub
 
@@ -462,6 +520,7 @@ shared tree is tested the way file clones will use it.
 | `inode.c` | inode item, `getattr`, `setattr`, reservation helper of the file layer |
 | `dir.c` | directory entries, back references, `lookup`, `readdir`, `create`, `link`, `unlink`, `rmdir`, `rename` |
 | `file.c` | extent map, `read`, `write`, truncate, clone |
+| `wbuf.c` | write buffer: slots, flush, close |
 | `orphan.c` | `reap`, `recover`, extended attributes |
 | `csum.c` | checksum tree: add, remove, look up, verify |
 | `scrub.c` | scrub in steps; paths from back references |
@@ -497,7 +556,8 @@ make test SEED=7 OPS=200000 FS_OPS=100000 CRASH_OPS=20000 CASES=5000 ROUNDS=20 F
 ```
 
 The random file tests run once more on volumes made without checksums and once more with the smallest
-node cache and dirty cap; `make freestanding` (part of the test target) compiles the library
+node cache and dirty cap, and the tests that work with files once more with a write buffer of 512 KiB, of
+one slot of two blocks, and with the smallest node cache; `make freestanding` (part of the test target) compiles the library
 with no C library in reach and checks that it imports only `memcpy`, `memmove`, `memset` and `memcmp`. Everything is built twice, normally
 and with the address and undefined-behaviour sanitizers, into
 `build/`, with `-std=c11 -Wall -Wextra -Werror`. Only the build machine's C compiler is needed
@@ -522,6 +582,7 @@ and with the address and undefined-behaviour sanitizers, into
 | `test_repair` | one class of repairable damage per case (unreadable or wrong free-space tree and shared tree, wrong counters, link count, directory size, entry without inode, inode without entry, missing back reference, orphan item without inode, missing checksums, several at once): a report-only run changes nothing, a writing run ends with a clean checker and every file intact, a file that lost its place is in `/lost+found` under its name. A destroyed file-tree leaf is refused and named while the other inodes stay readable; a damaged data block is listed with its path; a repair cut by power loss at every flush is finished by a second run |
 | `test_full` | a 128 MiB and a 2 GiB volume filled without a sync, by one file and by many: all but the reserve and 1 MiB is usable, 1000 further refused writes commit almost never, delete and truncate work. The commit a reservation makes: a power cut at every write around it, and a failed write, flush or allocation at calls on the way |
 | `test_enospc` | fill a 16 MiB volume until refused, delete everything, repeat: refusals change nothing, deletes never fail, commits never fail, space comes back. Then with files: clones until the files together exceed the device, overwrites of shared ranges until refused, every byte verified, everything deleted |
+| `test_wbuf` | the write buffer on purpose: appends become few large writes, two files and more files than slots appended in turns, clone, truncate, holes and removal with data in a slot, abort, a failure at every device write, a volume filled to the last block, a mount without the memory |
 | `test_golden` | `tests/golden-v1.simg`, written by format version 1, mounts, is clean, holds the recorded content (key-value items and a file tree with a symlink, a hard link and a cloned pair) and can be written to |
 
 ## 15. Planned

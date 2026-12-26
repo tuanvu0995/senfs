@@ -100,6 +100,38 @@ int senfs_bt_lookup(struct senfs *fs, struct senfs_tree *t, const struct senfs_k
     return lookup_rec(fs, t, t->addr, t->gen, t->level, k, mode, &res);
 }
 
+int senfs_bt_poke(struct senfs *fs, struct senfs_tree *t, const struct senfs_key *k, uint32_t at, const void *val,
+                  uint32_t len)
+{
+    uint64_t addr = t->addr, gen = t->gen;
+    int level = t->level;
+
+    senfs_op_enter(fs);
+    for (;;) {
+        struct senfs_node *n;
+        unsigned lb, vlen;
+        bool exact;
+        int r = senfs_node_read(fs, addr, gen, t->id, level, &n);
+
+        if (r) return r;
+        /* The transaction has written the item, so it has copied the way to it. */
+        if (!n->dirty) return SENFS_ERR_CORRUPT;
+        lb = senfs_node_search(n->d, k, &exact);
+        if (!level) {
+            const uint8_t *v;
+
+            if (!exact) return SENFS_ERR_CORRUPT;
+            v = senfs_leaf_val(n->d, lb, &vlen);
+            if (at > vlen || len > vlen - at) return SENFS_ERR_CORRUPT;
+            memcpy(n->d + (v - n->d) + at, val, len);
+            return 0;
+        }
+        if (!exact && !lb) return SENFS_ERR_CORRUPT;
+        senfs_int_get(n->d, exact ? lb : lb - 1, NULL, &addr, &gen);
+        level--;
+    }
+}
+
 /* ---- copy on write ---- */
 
 /* Make *np writable by the open transaction: a copy at a new block unless it already is one. */
