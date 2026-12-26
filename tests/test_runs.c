@@ -367,6 +367,31 @@ static void test_commit_calls(void)
     stop(fs);
 }
 
+/* A read longer than 64 blocks in one call, with a bad block and with a wrong checksum far into the run. */
+static void test_long_run(void)
+{
+    enum { LONG = 200, AT = 150 };
+    static uint8_t mine[LONG * 4096], got_back[LONG * 4096];
+    uint64_t ino, phys, run;
+    struct senfs *fs = start(SENFS_MAX_RUN, &ino);
+    size_t got;
+
+    for (size_t i = 0; i < sizeof(mine); i++) mine[i] = (uint8_t)(i * 2654435761u >> 9);
+    CHECK(senfs_write(fs, ino, 0, mine, sizeof(mine)) == 0 && senfs_sync(fs) == 0);
+    reset();
+    CHECK(senfs_read(fs, ino, 0, got_back, sizeof(got_back), &got) == 0 && got == sizeof(mine));
+    CHECK(!memcmp(got_back, mine, got) && d.biggest > 64);
+    REQUIRE(senfs_map_lookup(fs, ino, AT, &phys, &run) == 0);
+    d.bad = phys;
+    CHECK(senfs_read(fs, ino, 0, got_back, sizeof(got_back), &got) == SENFS_ERR_IO);
+    CHECK(!memcmp(got_back, mine, AT * 4096) && zeros(got_back + AT * 4096, 4096));
+    d.bad = NONE;
+    d.m.img[phys * 4096 + 5] ^= 1;
+    CHECK(senfs_read(fs, ino, 0, got_back, sizeof(got_back), &got) == SENFS_ERR_IO);
+    d.m.img[phys * 4096 + 5] ^= 1;
+    stop(fs);
+}
+
 int main(void)
 {
     test_sizes();
@@ -377,6 +402,7 @@ int main(void)
     test_failed_write();
     test_small_memory();
     test_commit_calls();
+    test_long_run();
     CHECK(t_mem_live == 0);
     printf("test_runs: %d checks, %d failed\n", t_checks, t_failed);
     return t_failed != 0;
