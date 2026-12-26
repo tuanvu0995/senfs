@@ -68,9 +68,9 @@ uint32_t max_blocks;
 `read` and `write` move `count` consecutive blocks starting at the 64-bit block number `block`.
 `max_blocks` is the longest run the driver accepts: 0 means 1, and the library never asks for more than
 `SENFS_MAX_RUN` (256). Writes are no longer than `SENFS_MAX_WRITE_RUN` (32), the length of the library's write
-buffer. The SenOS driver uses 256 (1 MiB). Only file data moves in runs: whole blocks of a
-file that lie one after the other on the device. Tree nodes, superblocks and the partial blocks at the ends of
-a read or write move one at a time.
+buffer. The SenOS driver uses 256 (1 MiB). Two things move in runs: whole blocks of a file that lie one after
+the other on the device, and the tree nodes of a commit that do. Tree nodes that are read, superblocks and the
+partial blocks at the ends of a read or write move one at a time.
 
 A failed call says nothing about which of its blocks were moved. A failed read of several blocks is repeated
 block by block, so that only a bad block fails; `SENFS_ERR_NODEV` is never retried. A failed write is not

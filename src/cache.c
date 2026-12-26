@@ -260,15 +260,46 @@ void senfs_cache_drop_dirty(struct senfs *fs)
     }
 }
 
+static struct senfs_node *find_dirty(const struct senfs *fs, uint64_t addr)
+{
+    struct senfs_node *n = find(fs, addr);
+
+    return n && n->dirty ? n : NULL;
+}
+
+/* Write the dirty node that begins a run of them on the device, and those that follow it: as many to a call as
+ * the buffer for file data takes, which nobody holds during a commit. Without that buffer, one at a time. */
+static int write_run(struct senfs *fs, struct senfs_node *n)
+{
+    while (n) {
+        uint64_t at = n->addr;
+        uint32_t k = 0;
+        const uint8_t *from = n->d;
+        int r;
+
+        do {
+            senfs_put32(n->d + NH_CRC, senfs_crc32c(0, n->d + NH_CRC_START, SENFS_BLOCK_SIZE - NH_CRC_START));
+            if (fs->io_blocks > 1) memcpy(fs->iobuf + (size_t)k * SENFS_BLOCK_SIZE, n->d, SENFS_BLOCK_SIZE);
+            k++;
+            n = find_dirty(fs, at + k);
+        } while (n && k < fs->io_blocks);
+        if (fs->io_blocks > 1) from = fs->iobuf;
+        r = senfs_dev_write_run(fs, at, k, from);
+        if (r) return r;
+    }
+    return 0;
+}
+
+/* Every dirty node, neighbours together. The order among them does not matter: all of them are flushed before
+ * the superblock that refers to them is written. */
 int senfs_cache_write_dirty(struct senfs *fs)
 {
     int r;
 
     for (size_t b = 0; b < fs->nbuckets; b++) {
         for (struct senfs_node *n = fs->buckets[b]; n; n = n->hnext) {
-            if (!n->dirty) continue;
-            senfs_put32(n->d + NH_CRC, senfs_crc32c(0, n->d + NH_CRC_START, SENFS_BLOCK_SIZE - NH_CRC_START));
-            r = senfs_dev_write(fs, n->addr, n->d);
+            if (!n->dirty || find_dirty(fs, n->addr - 1)) continue;
+            r = write_run(fs, n);
             if (r) return r;
         }
     }

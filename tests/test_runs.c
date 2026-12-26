@@ -20,6 +20,7 @@ static struct {
     uint64_t bad;                            /* a block no read call that covers it succeeds for */
     int fail_read, fail_write;               /* fail the next data run with this result, 0: none */
     uint64_t reads, writes, biggest;         /* calls since the last reset, most blocks in one */
+    uint64_t *blocks;                        /* if set, the blocks written are added up here */
     uint8_t *scribble;                       /* the caller's buffer, changed while a call runs */
     size_t scribble_len;
     uint32_t errors;                         /* data_error calls, and the last one */
@@ -60,6 +61,7 @@ static int d_write(void *ctx, uint64_t block, uint32_t count, const void *buf)
 {
     (void)ctx;
     count_call(&d.writes, count);
+    if (d.blocks) *d.blocks += count;
     if (d.fail_write && count > 1) {
         int r = d.fail_write;
 
@@ -344,6 +346,27 @@ static void test_small_memory(void)
     memdev_free(&d.m);
 }
 
+/* A commit moves tree nodes that lie together in one call. */
+static void test_commit_calls(void)
+{
+    struct senfs_attr init = { .mode = SENFS_S_IFREG | 0644 };
+    uint64_t ino, other, blocks = 0;
+    struct senfs *fs = start(64, &ino);
+    char name[24];
+
+    for (int i = 0; i < 500; i++) {
+        snprintf(name, sizeof(name), "file%03d", i);
+        REQUIRE(senfs_create(fs, ROOT, name, strlen(name), &init, NULL, 0, &other) == 0);
+    }
+    reset();
+    d.blocks = &blocks;
+    CHECK(senfs_sync(fs) == 0);
+    CHECK(blocks > 20);                      /* nodes and the superblock */
+    CHECK(d.writes * 4 < blocks);
+    d.blocks = NULL;
+    stop(fs);
+}
+
 int main(void)
 {
     test_sizes();
@@ -353,6 +376,7 @@ int main(void)
     test_failed_run();
     test_failed_write();
     test_small_memory();
+    test_commit_calls();
     CHECK(t_mem_live == 0);
     printf("test_runs: %d checks, %d failed\n", t_checks, t_failed);
     return t_failed != 0;
