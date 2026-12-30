@@ -34,6 +34,7 @@ enum {
     SENFS_ERR_PERM    = -1,     /* not allowed for this kind of file (hard link to a directory) */
     SENFS_ERR_NOENT   = -2,     /* key, name or inode not found */
     SENFS_ERR_IO      = -5,     /* the block device reported an error */
+    SENFS_ERR_AGAIN   = -11,    /* a commit is needed and delayed writes forbid it (senfs_delayed_reserve) */
     SENFS_ERR_NOMEM   = -12,
     SENFS_ERR_BUSY    = -16,    /* a transaction is open (or, for a call that needs one, is not) */
     SENFS_ERR_EXIST   = -17,
@@ -134,6 +135,7 @@ struct senfs_info {
                                                (many small files get less: their metadata takes space too) */
     uint64_t tree_nodes[3];                 /* committed node counts: root, free-space, shared tree */
     uint64_t pending_items;
+    uint64_t delayed_blocks;                /* held for delayed writes, data and tree nodes */
     uint64_t cache_nodes;                   /* nodes in the cache now */
     uint64_t cache_peak;                    /* most nodes ever in the cache */
     uint64_t dirty_nodes;
@@ -314,6 +316,31 @@ int senfs_read(struct senfs *fs, uint64_t ino, uint64_t off, void *buf, size_t l
 int senfs_write(struct senfs *fs, uint64_t ino, uint64_t off, const void *buf, size_t len);
 /* Make everything durable: commit and open the next transaction. */
 int senfs_sync(struct senfs *fs);
+
+/* Delayed writes: a host that keeps written data in its own memory and hands it over later, such as a write-back
+ * page cache. It reserves the space when it takes the data, so that "no space" is the answer at that moment and
+ * not later, and hands the data over with senfs_write_delayed().
+ *
+ * reserve: room for `blocks` data blocks (also for those that will overwrite) and `nodes` tree nodes, the
+ * host's estimate of what placing them dirties. SENFS_ERR_NOSPC: not granted, write through (senfs_write) and
+ * let that answer. It is granted only with room to spare, so near a full volume it is refused early.
+ * release: give back what was reserved; the host does so just before it hands those blocks over, or when it
+ * drops them.
+ *
+ * While anything is reserved the library does not commit, neither on its own nor when asked: a call that would
+ * have to, and senfs_tx_commit, senfs_sync and senfs_grow, answer SENFS_ERR_AGAIN. The host then writes out all
+ * it holds, commits, and repeats the call. A call of one step has changed nothing then. A call of several
+ * steps (write, truncate, clone, reap) may have completed some; repeating it finishes it. rename and unlink
+ * free an inode that lost its last name in such steps and do not report their failure: pass SENFS_KEEP_OPEN
+ * and call senfs_reap() yourself. What is committed never holds a size without its data, as long as the host
+ * commits only after it has handed everything over. A volume that shuts itself forgets the reservations. */
+int senfs_delayed_reserve(struct senfs *fs, uint64_t blocks, uint64_t nodes);
+void senfs_delayed_release(struct senfs *fs, uint64_t blocks, uint64_t nodes);
+/* senfs_write() for data whose reservation was just released: it does not commit, the dirty cap does not stop
+ * it, and the file gets the times it was really written at. SENFS_ERR_AGAIN only if space that was granted
+ * cannot be had without a commit, which should not happen. */
+int senfs_write_delayed(struct senfs *fs, uint64_t ino, uint64_t off, const void *buf, size_t len, int64_t mtime,
+                        int64_t ctime);
 
 /* Make dst[dst_off, +len) share the blocks of src[src_off, +len) without copying. Offsets must be multiples
  * of 4096; so must len, unless the range ends at the end of src and at or beyond the end of dst. The old

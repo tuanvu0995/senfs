@@ -216,6 +216,9 @@ struct senfs {
     uint32_t wb_cap;                         /* blocks per slot */
     uint32_t wb_epoch;                       /* counts slots closed, for those that hold one */
     uint64_t wb_stamp;
+    /* Delayed writes (tx.c): space the host holds for data it has not handed over yet. */
+    uint64_t delayed_blocks, delayed_nodes;
+    bool placing;                            /* inside senfs_write_delayed(): no commit of its own */
 
     /* Savepoint of the running operation (save.c). */
     struct {
@@ -382,6 +385,8 @@ uint64_t senfs_tx_want(const struct senfs *fs, uint64_t need, uint64_t frees, bo
 
 /* The blocks of file data that writes can still take (senfs_info.avail_blocks). */
 uint64_t senfs_tx_avail(const struct senfs *fs);
+
+static inline uint64_t senfs_delayed(const struct senfs *fs) { return fs->delayed_blocks + fs->delayed_nodes; }
 
 /* kv.c: the blocks a put reserves. */
 uint64_t senfs_kv_put_cost(struct senfs *fs);

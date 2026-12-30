@@ -247,6 +247,21 @@ The reservation is deliberately generous; the tests assert that no operation and
 space after a reservation was granted. If the bound were ever wrong, the effect is a failed commit and a
 rollback to the last generation, not a damaged volume.
 
+**Delayed writes.** A host may keep written data in its own memory and place it later
+(`senfs_delayed_reserve`, `senfs_write_delayed`), and "no space" is still the answer at the time of the
+write. A reservation names data blocks, also for overwrites, and an estimate of the tree nodes placing them
+dirties. It is granted only while what can be allocated now covers twice the held amount, two of the largest
+write steps and what commits need once all of it is allocated: blocks that wait for the reuse rule do not
+count, because placing may not commit. Every other reservation keeps that much free, whether it takes or
+releases space, and placing alone may use it.
+
+While anything is held the library does not commit: what would be committed is newer than the data the host
+still holds. A call that needs a commit, and `senfs_tx_commit`, `senfs_sync` and `senfs_grow`, answer
+`SENFS_ERR_AGAIN`; a call of one step has then changed nothing, a call of several may have completed some and
+finishes when repeated. The host writes out everything, commits and repeats. `senfs_write_delayed` never
+commits and is not stopped by the dirty cap, so the cap can be passed by the nodes of what is placed. Nothing
+of this changes the format, and with nothing reserved the library behaves as without it.
+
 ## 9. Files
 
 The file layer stores everything in the file tree, keyed by inode number
@@ -603,6 +618,7 @@ and with the address and undefined-behaviour sanitizers, into
 | `test_full` | a 128 MiB and a 2 GiB volume filled without a sync, by one file and by many: all but the reserve and 1 MiB is usable, 1000 further refused writes commit almost never, delete and truncate work. The commit a reservation makes: a power cut at every write around it, and a failed write, flush or allocation at calls on the way |
 | `test_enospc` | fill a 16 MiB volume until refused, delete everything, repeat: refusals change nothing, deletes never fail, commits never fail, space comes back. Then with files: clones until the files together exceed the device, overwrites of shared ranges until refused, every byte verified, everything deleted |
 | `test_wbuf` | the write buffer on purpose: appends become few large writes, two files and more files than slots appended in turns, a block on the device written again and again, clone, truncate, holes and removal with data in a slot, abort, a failure at every device write, a volume filled to the last block, a mount without the memory; extents much longer than a step: one item per run of blocks, then overwritten, cloned, cut and released |
+| `test_delayed` | delayed writes: every call that would need a commit answers `SENFS_ERR_AGAIN` and leaves every item as it was; placing passes the dirty cap without committing and sets the times it is given; small volumes reserved until refused and then filled by other calls still take all that was granted; a small write-back cache against a model, with remounts |
 | `test_golden` | `tests/golden-v1.simg`, written by format version 1, mounts, is clean, holds the recorded content (key-value items and a file tree with a symlink, a hard link and a cloned pair) and can be written to |
 
 ## 15. Planned

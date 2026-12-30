@@ -28,6 +28,7 @@ static void rollback(struct senfs *fs)
 int senfs_give_up(struct senfs *fs, int why)
 {
     if (!fs->sticky) fs->sticky = why;
+    fs->delayed_blocks = fs->delayed_nodes = 0;       /* there is nothing left to place them in */
     fs->read_only = true;
     fs->tx_open = false;
     rollback(fs);
@@ -67,6 +68,8 @@ static int commit(struct senfs *fs, int force)
     int r = 0;
 
     if (fs->sticky) return senfs_give_up(fs, fs->sticky);
+    /* Data that the host still holds was written before what would be committed now. */
+    if (senfs_delayed(fs) || fs->placing) return SENFS_ERR_AGAIN;
     if (!fs->tx_changed && force != FORCE_ALWAYS && !(force == FORCE_PENDING && fs->w.pending_items)) return 0;
 
     /* 0. What the write buffer holds: the metadata about to be committed points at it. A failed write has
@@ -198,13 +201,44 @@ uint64_t senfs_tx_want(const struct senfs *fs, uint64_t need, uint64_t frees, bo
  * tree nodes) is under a 256th in large files; many small files need much more and get less than this. */
 uint64_t senfs_tx_avail(const struct senfs *fs)
 {
-    uint64_t need = senfs_fs_need(fs, 3, 3, 0, 1) + 3 * 2 + (senfs_has_csum(fs) ? 2 * 2 : 0);
+    uint64_t need = senfs_fs_need(fs, 3, 3, 0, 1) + 3 * 2 + (senfs_has_csum(fs) ? 2 * 2 : 0), held = senfs_delayed(fs);
     uint64_t kept = need - 1 + 2 * senfs_bt_cost(&fs->w.trees[SENFS_T_ROOT]) +
                     3 * commit_need_with(fs, 0, need, need + fs->wb_n) + fs->reserve_blocks + SENFS_COMMIT_CHURN + fs->tx_alloc;
 
     if (fs->c.free_blocks <= kept) return 0;
     kept = fs->c.free_blocks - kept;
-    return kept - kept / 256;
+    kept -= kept / 256;
+    return kept > held ? kept - held : 0;
+}
+
+/* The allocatable blocks that must be there for `total` delayed blocks to be placed later without a commit:
+ * twice their number, two of the largest write steps, and what commits need once all has been allocated. */
+static uint64_t delayed_want(const struct senfs *fs, uint64_t total)
+{
+    uint64_t step = senfs_fs_need(fs, 3, 6, 2, SENFS_STEP_BLOCKS);
+
+    return want_for(fs, step, step, false, fs->tx_alloc + total, fs->tx_free_items + total) + step + 2 * total;
+}
+
+int senfs_delayed_reserve(struct senfs *fs, uint64_t blocks, uint64_t nodes)
+{
+    if (fs->sticky) return fs->sticky;
+    if (fs->read_only) return SENFS_ERR_ROFS;
+    if (!fs->tx_open) return SENFS_ERR_INVAL;
+    if (blocks > fs->total_blocks || nodes > fs->total_blocks) return SENFS_ERR_NOSPC;
+    /* Only what is allocatable now counts: placing cannot commit to get pending blocks back. */
+    if (fs->c.ready_blocks - fs->tx_alloc < delayed_want(fs, senfs_delayed(fs) + blocks + nodes)) {
+        return SENFS_ERR_NOSPC;
+    }
+    fs->delayed_blocks += blocks;
+    fs->delayed_nodes += nodes;
+    return 0;
+}
+
+void senfs_delayed_release(struct senfs *fs, uint64_t blocks, uint64_t nodes)
+{
+    fs->delayed_blocks -= blocks < fs->delayed_blocks ? blocks : fs->delayed_blocks;
+    fs->delayed_nodes -= nodes < fs->delayed_nodes ? nodes : fs->delayed_nodes;
 }
 
 int senfs_tx_reserve(struct senfs *fs, uint64_t need, uint64_t frees, bool releasing)
@@ -214,7 +248,8 @@ int senfs_tx_reserve(struct senfs *fs, uint64_t need, uint64_t frees, bool relea
     if (fs->sticky) return fs->sticky;
     if (fs->read_only) return SENFS_ERR_ROFS;
     if (!fs->tx_open) return SENFS_ERR_INVAL;
-    if (fs->dirty_nodes >= fs->dirty_max) {
+    /* Placing delayed data never commits: its nodes may pass the cap, and the host commits afterwards. */
+    if (fs->dirty_nodes >= fs->dirty_max && !fs->placing) {
         r = commit(fs, FORCE_NO);
         if (r) return r;
         fs->early_commits++;
@@ -226,7 +261,10 @@ int senfs_tx_reserve(struct senfs *fs, uint64_t need, uint64_t frees, bool relea
      * committing. */
     for (int attempt = 0;; attempt++) {
         uint64_t avail = fs->c.ready_blocks - fs->tx_alloc;
-        uint64_t want = senfs_tx_want(fs, need, frees, releasing);
+        /* What delayed writes are promised stays untouched, except by those writes. A call that releases space
+         * is told to have them placed first too, and after that is never refused. */
+        uint64_t held = fs->placing || !senfs_delayed(fs) ? 0 : delayed_want(fs, senfs_delayed(fs));
+        uint64_t want = senfs_tx_want(fs, need, frees, releasing) + held;
         uint64_t pending = fs->c.free_blocks - fs->c.ready_blocks + fs->tx_freed;
         uint64_t light = want_for(fs, need, frees, releasing, 0, 0);             /* just after a commit */
         int force = FORCE_PENDING;
@@ -239,6 +277,7 @@ int senfs_tx_reserve(struct senfs *fs, uint64_t need, uint64_t frees, bool relea
             attempt--;
             continue;
         }
+        if (senfs_delayed(fs) || fs->placing) return SENFS_ERR_AGAIN;
         /* The same or more was refused at this generation and nothing has changed since. */
         if (!fs->tx_changed && fs->c.generation == fs->refused_generation && want >= fs->refused_want) {
             return SENFS_ERR_NOSPC;

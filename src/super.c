@@ -564,6 +564,7 @@ void senfs_stat(const struct senfs *fs, struct senfs_info *out)
     out->avail_blocks = senfs_tx_avail(fs);
     for (int i = 0; i < 3; i++) out->tree_nodes[i] = fs->c.trees[i].nodes;
     out->pending_items = fs->c.pending_items;
+    out->delayed_blocks = senfs_delayed(fs);
     out->cache_nodes = fs->cache_nodes;
     out->cache_peak = fs->cache_peak;
     out->dirty_nodes = fs->dirty_nodes;

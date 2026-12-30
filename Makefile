@@ -26,7 +26,7 @@ FAULT_RUNS ?= 120
 LIB_SRCS := $(wildcard src/*.c)
 LIB_HDRS := $(wildcard include/*.h src/*.h tests/*.h)
 HELPERS  := $(addprefix tests/,testlib.c testdev.c fsmodel.c fswl.c fswl_data.c)
-TESTS    := test_unit test_crc32c test_csum test_files test_faults test_runs test_grow test_fsmodel test_model test_crash test_corrupt test_enospc test_ioerr test_repair test_limits test_full test_golden test_commit test_wbuf
+TESTS    := test_unit test_crc32c test_csum test_files test_faults test_runs test_grow test_fsmodel test_model test_crash test_corrupt test_enospc test_ioerr test_repair test_limits test_full test_golden test_commit test_wbuf test_delayed
 GOLDEN   := tests/golden-v1.simg
 
 all: $(BUILD)/senfs $(TESTS:%=$(BUILD)/%) $(TESTS:%=$(BUILD)/san/%)
@@ -98,6 +98,7 @@ define run_tests
 	$(1)/test_full $(SEED)
 	$(1)/test_golden $(GOLDEN)
 	$(1)/test_wbuf
+	$(1)/test_delayed $(SEED)
 endef
 
 # The same random tests on volumes made without data checksums.

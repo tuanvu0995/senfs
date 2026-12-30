@@ -214,6 +214,7 @@ The library therefore keeps failures small:
 | a failure in the middle of a changing call: a tree node cannot be read or fails verification, no memory | the call returns the error and **undoes only itself**; every earlier operation, committed or not, is intact; the transaction stays open. A call of several steps (a large write, truncate, clone of a range, deleting a large file) keeps the steps that completed |
 | a data block fails its checksum, or the device cannot read it | the call that needed it (a read, or a write or truncate that keeps part of the block) returns `SENFS_ERR_IO` and the `data_error` hook is told; nothing else is affected. A failed read leaves no unverified data in the caller's buffer |
 | a commit fails before it writes anything (no memory, a tree node cannot be read) | the commit returns the error (a changing call that committed on its own returns it, and has not started the step); the transaction is as it was, stays open and can be committed again |
+| `SENFS_ERR_AGAIN` | only with a delayed reservation: write out what is held, commit, repeat the call ([senfs-design.md](senfs-design.md#8-transactions-and-space-reservation), "Delayed writes") |
 | a write or flush fails during a commit, or a write of the write buffer | **sticky `SENFS_ERR_IO`**: what was not committed is lost, the volume takes no more changes |
 | the device returns `SENFS_ERR_NODEV` anywhere | **sticky `SENFS_ERR_NODEV`**, the same |
 | the commit finds its allocation metadata damaged | **sticky `SENFS_ERR_NEEDS_REPAIR`**, the same; run `senfs repair` from the host |
@@ -248,6 +249,11 @@ available to programs.
 
 Measured commit sizes are in section 7 (`test_limits`); what checksums add per commit is in
 [senfs-design.md section 10](senfs-design.md#10-checksums-and-scrub).
+
+**A write-back cache** holds data back with `senfs_delayed_reserve` when it takes it and hands it over with
+`senfs_delayed_release` and `senfs_write_delayed`. Before every commit it must hand over all it holds: the
+library refuses the commit while anything is reserved, but cannot know of data that was never reserved. With
+something reserved, pass `SENFS_KEEP_OPEN` to rename and unlink and call `senfs_reap` yourself.
 
 ## 7. Memory settings
 

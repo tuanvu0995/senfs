@@ -259,7 +259,8 @@ static int write_whole(struct senfs *fs, uint64_t dst, const uint8_t *src, uint3
     return senfs_dev_write_run(fs, dst, k, fs->iobuf);
 }
 
-int senfs_write(struct senfs *fs, uint64_t ino, uint64_t off, const void *buf, size_t len)
+/* times: NULL for the clock, or mtime and ctime. */
+static int write_at(struct senfs *fs, uint64_t ino, uint64_t off, const void *buf, size_t len, const int64_t *times)
 {
     const uint8_t *src = buf;
     struct senfs_attr a;
@@ -273,8 +274,9 @@ int senfs_write(struct senfs *fs, uint64_t ino, uint64_t off, const void *buf, s
     if (off > SENFS_MAX_FILE_SIZE || len > SENFS_MAX_FILE_SIZE - off) return SENFS_ERR_FBIG;
     if (len) r = clear_beyond_end(fs, &a, off + len);
     if (r) return r;
-    /* Small writes go through the write buffer where they can. A large one replaces blocks as it likes. */
-    buffered = fs->wb_n && len < (size_t)fs->wb_cap * BLOCK;
+    /* Small writes go through the write buffer where they can. A large one replaces blocks as it likes, and
+     * so does delayed data, which comes in whole blocks with times of its own. */
+    buffered = fs->wb_n && !times && len < (size_t)fs->wb_cap * BLOCK;
     if (!buffered) r = senfs_wb_close(fs, ino);
     if (r) return r;
     while (done < len) {
@@ -343,13 +345,31 @@ int senfs_write(struct senfs *fs, uint64_t ino, uint64_t off, const void *buf, s
         if (!r) r = senfs_csum_add(fs, start, nb, crcs);
         a.blocks += nb;
         if (pos + step > a.size) a.size = pos + step;
-        a.mtime = a.ctime = senfs_now(fs);
+        a.mtime = times ? times[0] : senfs_now(fs);
+        a.ctime = times ? times[1] : a.mtime;
         if (!r) r = senfs_inode_put(fs, &a);
         if (r) return senfs_tx_fail(fs, r);
         if (slot) senfs_wb_hold(fs, slot, ino, b, start);
         done += step;
     }
     return 0;
+}
+
+int senfs_write(struct senfs *fs, uint64_t ino, uint64_t off, const void *buf, size_t len)
+{
+    return write_at(fs, ino, off, buf, len, NULL);
+}
+
+int senfs_write_delayed(struct senfs *fs, uint64_t ino, uint64_t off, const void *buf, size_t len, int64_t mtime,
+                        int64_t ctime)
+{
+    const int64_t times[2] = { mtime, ctime };
+    int r;
+
+    fs->placing = true;
+    r = write_at(fs, ino, off, buf, len, times);
+    fs->placing = false;
+    return r;
 }
 
 /* ---- truncate ---- */
