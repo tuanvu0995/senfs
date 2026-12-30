@@ -472,6 +472,11 @@ int senfs_wb_close_joined(struct senfs *fs, uint64_t ino);
 /* Does an open slot with room left keep the extent item (ino, fb)? It rewrites that item as it fills. */
 bool senfs_wb_grows(const struct senfs *fs, uint64_t ino, uint64_t fb);
 int senfs_wb_write(struct senfs *fs, uint64_t ino, uint64_t off, const uint8_t *src, size_t len, size_t *done);
+/* A free slot, for one block that replaces one on the device: the slot unused longest is closed for it. The
+ * caller builds the block in its `data` inside an atomic step and, once the step has mapped device block
+ * `start` at file block `b`, hands it over with senfs_wb_hold. A slot that is not handed over stays free. */
+int senfs_wb_spare(struct senfs *fs, struct senfs_wslot **out);
+void senfs_wb_hold(struct senfs *fs, struct senfs_wslot *s, uint64_t ino, uint64_t b, uint64_t start);
 
 /* fscheck.c: the file tree part of the checker, driven by check.c for every item in key order. */
 struct senfs_fsck;

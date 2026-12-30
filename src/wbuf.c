@@ -16,6 +16,10 @@
  *  - Whatever reads a file's data flushes its slots first (senfs_read).
  *  - Whatever releases, shares or replaces blocks of a file closes its slots first (truncate, reap, clone, a
  *    large write).
+ *
+ * A small write to a block that is on the device replaces it by a new block, as without the buffer, and that
+ * block's content stays in a slot of its own: one block, all of it mapped. Writing the same block again then
+ * changes memory only.
  * Flush and close are only called between atomic steps, never inside one: they end the savepoint, and
  * what they change is not undone by a later rollback. */
 #include "senfs_internal.h"
@@ -160,11 +164,23 @@ static struct senfs_wslot *slot_for(struct senfs *fs, uint64_t ino, uint64_t b)
     return NULL;
 }
 
+int senfs_wb_spare(struct senfs *fs, struct senfs_wslot **out)
+{
+    struct senfs_wslot *s = NULL;
+
+    for (unsigned i = 0; i < fs->wb_n; i++) {
+        struct senfs_wslot *w = &fs->wb[i];
+
+        if (!s || (s->got && (!w->got || w->stamp < s->stamp))) s = w;
+    }
+    *out = s;
+    return s->got ? close_slot(fs, s) : 0;
+}
+
 /* A slot for a new run at file block b. Slots of the file that still have room are closed, so that no two
  * can come to map the same block; *run is how long the run that ends at b was. */
 static int slot_take(struct senfs *fs, uint64_t ino, uint64_t b, struct senfs_wslot **out, uint32_t *run)
 {
-    struct senfs_wslot *s = NULL;
     int r;
 
     *run = 0;
@@ -178,13 +194,18 @@ static int slot_take(struct senfs *fs, uint64_t ino, uint64_t b, struct senfs_ws
             if (r) return r;
         }
     }
-    for (unsigned i = 0; i < fs->wb_n; i++) {
-        struct senfs_wslot *w = &fs->wb[i];
+    return senfs_wb_spare(fs, out);
+}
 
-        if (!s || (s->got && (!w->got || w->stamp < s->stamp))) s = w;
-    }
-    *out = s;
-    return s->got ? close_slot(fs, s) : 0;
+void senfs_wb_hold(struct senfs *fs, struct senfs_wslot *s, uint64_t ino, uint64_t b, uint64_t start)
+{
+    s->ino = ino;
+    s->first = s->efb = b;
+    s->start = s->estart = start;
+    s->pre = 0;
+    s->got = s->used = s->hi = 1;
+    s->lo = 0;
+    s->stamp = ++fs->wb_stamp;
 }
 
 /* Take the start of the write of `len` bytes at `off` into the buffer: *done bytes of it, or none when it

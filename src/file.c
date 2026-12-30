@@ -220,21 +220,30 @@ static int clear_beyond_end(struct senfs *fs, const struct senfs_attr *a, uint64
 
 /* ---- write ---- */
 
-/* Write part of one file block (byte offset `off` of inode `ino`) to device block `dst`. The bytes
- * [in, in + n) come from `src`; the rest is the old content (device block `old`, 0 for a hole), which is
- * verified before it is carried over. *crc is the checksum of what was written. */
+/* Build one file block (byte offset `off` of inode `ino`) in `out`. The bytes [in, in + n) come from `src`;
+ * the rest is the old content (device block `old`, 0 for a hole), which is verified before it is carried
+ * over. */
+static int build_block(struct senfs *fs, uint64_t ino, uint64_t off, uint64_t old, const uint8_t *src, size_t in,
+                       size_t n, uint8_t *out)
+{
+    if (n < BLOCK && old) {
+        int r = senfs_data_read(fs, ino, off, old, out);
+
+        if (r) return r;
+    } else if (n < BLOCK) {
+        memset(out, 0, BLOCK);
+    }
+    memcpy(out + in, src, n);
+    return 0;
+}
+
+/* Write part of one file block to device block `dst`; *crc is the checksum of what was written. */
 static int write_part(struct senfs *fs, uint64_t ino, uint64_t off, uint64_t dst, uint64_t old,
                       const uint8_t *src, size_t in, size_t n, uint32_t *crc)
 {
-    int r;
+    int r = build_block(fs, ino, off, old, src, in, n, fs->dbuf);
 
-    if (!old) {
-        memset(fs->dbuf, 0, BLOCK);
-    } else {
-        r = senfs_data_read(fs, ino, off, old, fs->dbuf);
-        if (r) return r;
-    }
-    memcpy(fs->dbuf + in, src, n);
+    if (r) return r;
     *crc = senfs_has_csum(fs) ? senfs_crc32c(0, fs->dbuf, BLOCK) : 0;
     return senfs_dev_write(fs, dst, fs->dbuf);
 }
@@ -272,6 +281,7 @@ int senfs_write(struct senfs *fs, uint64_t ino, uint64_t off, const void *buf, s
         uint64_t pos = off + done, b = pos / BLOCK, last = (off + len - 1) / BLOCK, nb = last - b + 1;
         uint64_t old, run, start, got, unmapped;
         uint32_t *crcs = fs->crcs;           /* one per block of the step; not on the stack */
+        struct senfs_wslot *slot = NULL;     /* takes the block instead of the device */
         size_t step = 0;
 
         if (nb > SENFS_STEP_BLOCKS) nb = SENFS_STEP_BLOCKS;
@@ -284,6 +294,7 @@ int senfs_write(struct senfs *fs, uint64_t ino, uint64_t off, const void *buf, s
             }
             nb = 1;                          /* a block on the device; what follows may be appended */
             r = senfs_wb_close_joined(fs, ino);          /* the step may cut the extent such a slot grows */
+            if (!r) r = senfs_wb_spare(fs, &slot);
             if (r) return r;
         }
         /* Look first: a step into a hole replaces nothing and needs far less than an overwrite. The
@@ -301,7 +312,13 @@ int senfs_write(struct senfs *fs, uint64_t ino, uint64_t off, const void *buf, s
         for (uint64_t i = 0; !r && i < nb;) {
             size_t in = (size_t)((pos + step) % BLOCK), left = len - done - step;
 
-            if (!in && left >= BLOCK) {
+            if (slot) {                      /* one block: its checksum is set when the slot is written */
+                size_t n = BLOCK - in < left ? BLOCK - in : left;
+
+                r = build_block(fs, ino, b * BLOCK, old, src + done, in, n, slot->data);
+                crcs[i++] = 0;
+                step = n;
+            } else if (!in && left >= BLOCK) {
                 uint64_t k = left / BLOCK;
 
                 if (k > nb - i) k = nb - i;
@@ -329,6 +346,7 @@ int senfs_write(struct senfs *fs, uint64_t ino, uint64_t off, const void *buf, s
         a.mtime = a.ctime = senfs_now(fs);
         if (!r) r = senfs_inode_put(fs, &a);
         if (r) return senfs_tx_fail(fs, r);
+        if (slot) senfs_wb_hold(fs, slot, ino, b, start);
         done += step;
     }
     return 0;

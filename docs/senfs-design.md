@@ -344,7 +344,14 @@ else cuts the item. Nothing in the format changes.
 **What is buffered.** A write shorter than a slot, where it appends to the file (it starts beyond the last
 block the file reaches) or changes blocks that are still in a slot. No committed state refers to a slot's
 blocks, so they may be written at any time and again. Everything else is written the ordinary way; of a
-write that begins in a block already on the device, that block is, and the rest is buffered.
+write that begins in a block already on the device, the rest is buffered.
+
+**A block that is on the device.** A write of part of such a block is an ordinary step in everything but the
+device write: the block gets its new place, extent and checksum items, with the same reservation, and its
+content (the old block, read and verified, with the new bytes) stays in a slot of one block. Writes to it
+that follow, until the slot is closed, change memory only: a record written again and again, the header of a
+file that grows, reaches the device once per commit. Blocks written in turns gain as long as there are no
+more of them than slots; random writes over many blocks gain nothing here.
 
 **Flush and close.** A flush writes the changed blocks of a slot and sets their checksums. It allocates
 nothing: space, extent, checksum and free-space entries were all reserved by the write that put the data
@@ -595,7 +602,7 @@ and with the address and undefined-behaviour sanitizers, into
 | `test_repair` | one class of repairable damage per case (unreadable or wrong free-space tree and shared tree, wrong counters, link count, directory size, entry without inode, inode without entry, missing back reference, orphan item without inode, missing checksums, several at once): a report-only run changes nothing, a writing run ends with a clean checker and every file intact, a file that lost its place is in `/lost+found` under its name. A destroyed file-tree leaf is refused and named while the other inodes stay readable; a damaged data block is listed with its path; a repair cut by power loss at every flush is finished by a second run |
 | `test_full` | a 128 MiB and a 2 GiB volume filled without a sync, by one file and by many: all but the reserve and 1 MiB is usable, 1000 further refused writes commit almost never, delete and truncate work. The commit a reservation makes: a power cut at every write around it, and a failed write, flush or allocation at calls on the way |
 | `test_enospc` | fill a 16 MiB volume until refused, delete everything, repeat: refusals change nothing, deletes never fail, commits never fail, space comes back. Then with files: clones until the files together exceed the device, overwrites of shared ranges until refused, every byte verified, everything deleted |
-| `test_wbuf` | the write buffer on purpose: appends become few large writes, two files and more files than slots appended in turns, clone, truncate, holes and removal with data in a slot, abort, a failure at every device write, a volume filled to the last block, a mount without the memory; extents much longer than a step: one item per run of blocks, then overwritten, cloned, cut and released |
+| `test_wbuf` | the write buffer on purpose: appends become few large writes, two files and more files than slots appended in turns, a block on the device written again and again, clone, truncate, holes and removal with data in a slot, abort, a failure at every device write, a volume filled to the last block, a mount without the memory; extents much longer than a step: one item per run of blocks, then overwritten, cloned, cut and released |
 | `test_golden` | `tests/golden-v1.simg`, written by format version 1, mounts, is clean, holds the recorded content (key-value items and a file tree with a symlink, a hard link and a cloned pair) and can be written to |
 
 ## 15. Planned

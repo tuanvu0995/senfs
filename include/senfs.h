@@ -103,10 +103,10 @@ struct senfs_mount_opts {
     uint32_t flags;
     uint64_t cache_bytes;                   /* node cache target, 0: 32 MiB */
     uint64_t dirty_bytes;                   /* dirty nodes that force an early commit, 0: 16 MiB */
-    /* Memory for joining small appends in the library (at most 4 runs of 256 KiB), taken at mount; 0: no
-     * buffer. With it, senfs_write may succeed for data that reaches the device later: at the latest at the
-     * next commit. If that write fails, the volume takes no more changes (senfs_error). Without the memory
-     * the volume is mounted without the buffer. */
+    /* Memory for joining small appends, and repeated small writes into one block, in the library (at most 4
+     * runs of 256 KiB), taken at mount; 0: no buffer. With it, senfs_write may succeed for data that reaches
+     * the device later: at the latest at the next commit. If that write fails, the volume takes no more
+     * changes (senfs_error). Without the memory the volume is mounted without the buffer. */
     uint64_t wbuf_bytes;
     uint64_t max_generation;                /* 0: newest; else newest state with generation <= this */
     int64_t (*now)(void *ctx);              /* clock for timestamps, nanoseconds since 1970; NULL: time 0 */

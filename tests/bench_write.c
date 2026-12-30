@@ -165,6 +165,48 @@ static void run(uint32_t size, uint32_t mb, uint32_t commit_kb, uint32_t cache_k
     memdev_free(&d.m);
 }
 
+/* Small writes into a file that is already there: `count` writes of 4 KiB at random blocks of the first `span`
+ * blocks of a 1 MiB file, with a commit after every quarter of them. */
+static void overwrite(uint32_t count, uint32_t span, uint32_t wbuf_kb)
+{
+    static uint8_t buf[4096];
+    struct senfs_mount_opts mo = { .cache_bytes = 32u << 20, .dirty_bytes = 2u << 20,
+                                   .wbuf_bytes = (uint64_t)wbuf_kb << 10 };
+    struct senfs_attr init = { .mode = SENFS_S_IFREG | 0644 };
+    struct senfs_mem mem = test_mem();
+    struct senfs_mkfs_opts mk = { 0 };
+    struct senfs *fs;
+    struct dev d;
+    struct senfs_bdev bd = { d_read, d_write, d_flush, d_size, &d, MAX_RUN };
+    uint64_t ino, seed = 1;
+
+    memset(&d, 0, sizeof(d));
+    memdev_init(&d.m, VOLUME);
+    memset(buf, 0x5A, sizeof(buf));
+    REQUIRE(senfs_mkfs(&bd, &mem, &mk) == 0 && senfs_mount(&bd, &mem, &mo, &fs) == 0);
+    REQUIRE(senfs_tx_begin(fs) == 0);
+    REQUIRE(senfs_create(fs, SENFS_ROOT_INO, "f", 1, &init, NULL, 0, &ino) == 0);
+    for (uint32_t b = 0; b < 256; b++) REQUIRE(senfs_write(fs, ino, (uint64_t)b * 4096, buf, 4096) == 0);
+    REQUIRE(senfs_sync(fs) == 0);
+    memset(&d.n, 0, sizeof(d.n));
+    clock_t t0 = clock();
+
+    for (uint32_t i = 0; i < count; i++) {
+        seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+        buf[0] = (uint8_t)i;
+        REQUIRE(senfs_write(fs, ino, (seed >> 33) % span * 4096, buf, 4096) == 0);
+        if ((i + 1) % (count / 4) == 0) REQUIRE(senfs_sync(fs) == 0);
+    }
+    printf("  %5u x 4 KiB into %3u blocks: write cmds %llu (data %llu blocks), read cmds %llu, file in %llu pieces;\n"
+           "      CPU %.2f s; estimate %.1f s\n",
+           count, span, (unsigned long long)d.n.wcmds, (unsigned long long)d.n.data_blocks,
+           (unsigned long long)d.n.rcmds, (unsigned long long)pieces(fs, ino, 256),
+           (double)(clock() - t0) / CLOCKS_PER_SEC, estimate(&d.n));
+    fflush(stdout);
+    senfs_unmount(fs);
+    memdev_free(&d.m);
+}
+
 int main(void)
 {
     /* The write sizes with what the stick took of each in 5 s, so that commits fall as they did there. */
@@ -180,5 +222,10 @@ int main(void)
     printf("driver settings with 128 MB of RAM (2 MiB nodes, 256 KiB dirty, 128 KiB write buffer):\n");
     run(1024, 10, w[0].commit_kb, 2048, 256, 128, false);
     run(1024, 100, w[0].commit_kb, 2048, 256, 128, false);
+    for (uint32_t wbuf = 0; wbuf <= 512; wbuf += 512) {
+        printf("writes into a file that is there (%u KiB write buffer):\n", wbuf);
+        overwrite(10000, 256, wbuf);
+        overwrite(10000, 4, wbuf);
+    }
     return 0;
 }

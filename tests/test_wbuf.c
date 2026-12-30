@@ -282,6 +282,59 @@ static void long_extents(uint64_t wbuf, size_t piece)
 }
 
 /* Abort and a failed operation: the one drops the buffered writes, the other keeps them. */
+/* Small writes into blocks that are on the device: a block written again and again is held in memory and
+ * reaches the device once, the last content wins, and a rollback gives the committed content back. */
+static void overwrites(void)
+{
+    struct senfs *fs = fresh(WBUF, BLOCKS);
+    uint64_t ino = make(fs, "a"), len = 64 * 4096, writes;
+    static uint8_t rec[300], back[300];
+    size_t got;
+
+    for (uint64_t off = 0; off < len; off += 65536) CHECK(append(fs, ino, 1, off, 65536) == 0);
+    CHECK(senfs_sync(fs) == 0);
+    writes = d.writes;
+    for (unsigned i = 0; i < 500; i++) {                     /* one record, across a block border too */
+        memset(rec, (int)i, sizeof(rec));
+        CHECK(senfs_write(fs, ino, 2 * 4096 - 100, rec, sizeof(rec)) == 0);
+    }
+    CHECK(d.writes - writes < 8);
+    CHECK(senfs_read(fs, ino, 2 * 4096 - 100, back, sizeof(back), &got) == 0 && got == sizeof(back));
+    CHECK(memcmp(rec, back, sizeof(rec)) == 0);
+    CHECK(senfs_tx_abort(fs) == 0 && senfs_tx_begin(fs) == 0);
+    CHECK(holds(fs, ino, 1, len));
+
+    /* More blocks in turns than there are slots, then the file is cut inside one of them and grows again. */
+    for (unsigned i = 0; i < 400; i++) {
+        memset(rec, (int)(i + 7), 100);
+        CHECK(senfs_write(fs, ino, (uint64_t)(i % 6) * 8192 + 50, rec, 100) == 0);
+    }
+    for (unsigned b = 0; b < 6; b++) {
+        CHECK(senfs_read(fs, ino, (uint64_t)b * 8192 + 50, back, 100, &got) == 0 && got == 100);
+        memset(rec, (int)(394 + (b + 2) % 6 + 7), 100);        /* the last of the 400 that went to this block */
+        CHECK(memcmp(rec, back, 100) == 0);
+    }
+    CHECK(senfs_write(fs, ino, 5 * 8192 + 50, rec, 100) == 0);
+    CHECK(senfs_truncate(fs, ino, 5 * 8192 + 60) == 0);
+    CHECK(senfs_write(fs, ino, 5 * 8192 + 10, rec, 20) == 0);
+    CHECK(senfs_truncate(fs, ino, 8192) == 0);
+    CHECK(append(fs, ino, 1, 50, 100) == 0);                 /* the pattern again where the records were */
+    CHECK(append(fs, ino, 1, 8192, 3 * 4096) == 0);
+    CHECK(senfs_sync(fs) == 0);
+    senfs_unmount(fs);
+    fs = mount_it(0, 0);
+    REQUIRE(fs != NULL && senfs_tx_begin(fs) == 0);
+    CHECK(holds(fs, ino, 1, 8192 + 3 * 4096));
+
+    /* A file with a held block is removed. */
+    senfs_unmount(fs);
+    fs = mount_it(WBUF, 0);
+    REQUIRE(fs != NULL && senfs_tx_begin(fs) == 0);
+    CHECK(senfs_write(fs, ino, 100, rec, 100) == 0);
+    CHECK(senfs_unlink(fs, ROOT, "a", 1, 0) == 0);
+    done(fs);
+}
+
 static void rollbacks(void)
 {
     struct senfs *fs = fresh(WBUF, BLOCKS);
@@ -415,6 +468,7 @@ int main(void)
     long_extents(WBUF, 65536);
     long_extents(0, 65536);
     long_extents(0, 4096);
+    overwrites();
     rollbacks();
     io_errors();
     full(WBUF, 1024);
