@@ -242,6 +242,7 @@ static void long_extents(uint64_t wbuf, size_t piece)
     printf("  long extents, buffer %llu, pieces of %zu: %llu extent items, %llu runs\n", (unsigned long long)wbuf,
            piece, (unsigned long long)items(fs, a), (unsigned long long)pieces(fs, a));
     CHECK(items(fs, a) == pieces(fs, a));
+    CHECK(items(fs, a) == 1);                    /* tree nodes are taken from the other end of the free range */
     CHECK(senfs_sync(fs) == 0 && fs_check(fs, "long", NULL) == 0);
 
     /* More appended after a commit, with a slot open and joined to the long extent; then a write into the

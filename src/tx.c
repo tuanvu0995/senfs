@@ -192,12 +192,13 @@ uint64_t senfs_tx_want(const struct senfs *fs, uint64_t need, uint64_t frees, bo
 #define SENFS_COMMIT_CHURN 16u
 
 /* What is free, pending included since a reservation commits to get it back, less what a write of one block is
- * asked to leave: the delete reserve and the bound on the commits, as it is once nothing waits. The rest of the
- * data's metadata (checksums, extent items, tree nodes) is under a 256th in large files; many small files need
- * much more and get less than this. */
+ * asked to leave: the delete reserve and the bound on the commits, as it is once nothing waits, with the trees
+ * a write changes one level higher than now (3 paths in the file tree and 2 in the checksum tree, 2 blocks a
+ * level each): filling the space can make them grow. The rest of the data's metadata (checksums, extent items,
+ * tree nodes) is under a 256th in large files; many small files need much more and get less than this. */
 uint64_t senfs_tx_avail(const struct senfs *fs)
 {
-    uint64_t need = senfs_fs_need(fs, 3, 3, 0, 1);
+    uint64_t need = senfs_fs_need(fs, 3, 3, 0, 1) + 3 * 2 + (senfs_has_csum(fs) ? 2 * 2 : 0);
     uint64_t kept = need - 1 + 2 * senfs_bt_cost(&fs->w.trees[SENFS_T_ROOT]) +
                     3 * commit_need_with(fs, 0, need, need + fs->wb_n) + fs->reserve_blocks + SENFS_COMMIT_CHURN + fs->tx_alloc;
 

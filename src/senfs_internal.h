@@ -228,7 +228,7 @@ struct senfs {
         int buf_head, buf_count;
         uint64_t buf_blocks, tx_alloc, tx_freed, tx_free_items, pend_seq;
         size_t alog_n, alog_applied, fq_n, fq_applied;
-        struct senfs_range alog_last, fq_last;
+        struct senfs_range alog_last[2], fq_last[2];     /* the entries a later push may have grown */
         struct senfs_undo *undo;             /* earlier content of dirty nodes this operation changed */
         struct senfs_node *dropped;          /* dirty nodes this operation removed from the cache */
     } save;

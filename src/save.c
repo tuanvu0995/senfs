@@ -66,6 +66,15 @@ void senfs_save_release(struct senfs *fs)
     fs->save.active = false;
 }
 
+/* Keep, or put back, the last two entries of a range list: the ones a push may grow (alloc.c). */
+static void last_two(struct senfs_rlist *l, struct senfs_range kept[2], bool restore)
+{
+    for (size_t i = 0; i < 2 && i < l->n; i++) {
+        if (restore) l->v[l->n - 1 - i] = kept[i];
+        else kept[i] = l->v[l->n - 1 - i];
+    }
+}
+
 void senfs_save_begin(struct senfs *fs)
 {
     senfs_save_release(fs);
@@ -86,10 +95,10 @@ void senfs_save_begin(struct senfs *fs)
     fs->save.pend_seq = fs->pend_seq;
     fs->save.alog_n = fs->alloc_log.n;
     fs->save.alog_applied = fs->alloc_log.applied;
-    if (fs->alloc_log.n) fs->save.alog_last = fs->alloc_log.v[fs->alloc_log.n - 1];
+    last_two(&fs->alloc_log, fs->save.alog_last, false);
     fs->save.fq_n = fs->free_queue.n;
     fs->save.fq_applied = fs->free_queue.applied;
-    if (fs->free_queue.n) fs->save.fq_last = fs->free_queue.v[fs->free_queue.n - 1];
+    last_two(&fs->free_queue, fs->save.fq_last, false);
 }
 
 int senfs_save_node(struct senfs *fs, struct senfs_node *n)
@@ -144,10 +153,10 @@ void senfs_save_rollback(struct senfs *fs)
     fs->pend_seq = fs->save.pend_seq;
     fs->alloc_log.n = fs->save.alog_n;
     fs->alloc_log.applied = fs->save.alog_applied;
-    if (fs->alloc_log.n) fs->alloc_log.v[fs->alloc_log.n - 1] = fs->save.alog_last;
+    last_two(&fs->alloc_log, fs->save.alog_last, true);
     fs->free_queue.n = fs->save.fq_n;
     fs->free_queue.applied = fs->save.fq_applied;
-    if (fs->free_queue.n) fs->free_queue.v[fs->free_queue.n - 1] = fs->save.fq_last;
+    last_two(&fs->free_queue, fs->save.fq_last, true);
     senfs_csum_forget(fs);
 }
 

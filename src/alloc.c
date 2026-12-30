@@ -3,7 +3,9 @@
  *
  * Inside a transaction nothing here changes the free-space tree. Allocation walks the free extents once,
  * from tx_start round the device back to tx_start, through a small read-ahead buffer; what it hands out is
- * appended to alloc_log. Released ranges go to free_queue. senfs_alloc_commit() then replays both lists
+ * appended to alloc_log. File data is taken from the front of the first buffered range and tree nodes from
+ * its end, so the nodes of each commit do not cut a file that is being written into pieces, and the two meet
+ * without a gap when the range is used up. Released ranges go to free_queue. senfs_alloc_commit() then replays both lists
  * into the tree. Replaying copies tree nodes, which allocates and releases more blocks, so it loops until
  * both lists are empty.
  *
@@ -16,10 +18,16 @@
 
 static int rlist_push(struct senfs *fs, struct senfs_rlist *l, uint64_t start, uint64_t len)
 {
-    /* Grow the last entry, unless the commit has already put it into the tree. */
-    if (l->n > l->applied && l->v[l->n - 1].start + l->v[l->n - 1].len == start) {
-        l->v[l->n - 1].len += len;
-        return 0;
+    /* Grow one of the last two entries at either end, unless the commit has already put it into the tree:
+     * data runs upwards and tree nodes downwards, in turns. */
+    for (size_t i = l->n; i > l->applied && i + 2 > l->n; i--) {
+        struct senfs_range *e = &l->v[i - 1];
+
+        if (e->start + e->len == start || start + len == e->start) {
+            if (start < e->start) e->start = start;
+            e->len += len;
+            return 0;
+        }
     }
     if (l->n == l->cap) {
         size_t cap = l->cap ? l->cap * 2 : 64;
@@ -198,6 +206,21 @@ int senfs_alloc_prefetch(struct senfs *fs, uint64_t blocks)
     return 0;
 }
 
+/* The first buffered range is used up. */
+static void range_used(struct senfs *fs)
+{
+    fs->buf_count--;
+    fs->buf_head = fs->buf_count ? fs->buf_head + 1 : 0;
+}
+
+static int taken(struct senfs *fs, uint64_t start, uint64_t len)
+{
+    fs->buf_blocks -= len;
+    fs->tx_alloc += len;
+    fs->tx_changed = true;
+    return rlist_push(fs, &fs->alloc_log, start, len);
+}
+
 int senfs_alloc_extent(struct senfs *fs, uint64_t want, uint64_t *start, uint64_t *got)
 {
     struct senfs_range *rg;
@@ -214,24 +237,20 @@ int senfs_alloc_extent(struct senfs *fs, uint64_t want, uint64_t *start, uint64_
     *got = want;
     rg->start += want;
     rg->len -= want;
-    if (!rg->len) {
-        fs->buf_count--;
-        fs->buf_head = fs->buf_count ? fs->buf_head + 1 : 0;
-    }
-    fs->buf_blocks -= want;
-    fs->tx_alloc += want;
-    fs->tx_changed = true;
-    return rlist_push(fs, &fs->alloc_log, *start, want);
+    if (!rg->len) range_used(fs);
+    return taken(fs, *start, want);
 }
 
 /* One block for a tree node. Only called between senfs_alloc_prefetch() and the end of a tree operation,
  * so it must not read the tree: an empty buffer here means the caller reserved too little. */
 int senfs_alloc_block(struct senfs *fs, uint64_t *addr)
 {
-    uint64_t got;
+    struct senfs_range *rg = &fs->buf[fs->buf_head];
 
     if (!fs->buf_blocks) return SENFS_ERR_NOSPC;
-    return senfs_alloc_extent(fs, 1, addr, &got);
+    *addr = rg->start + --rg->len;                       /* the last block of the range data is taken from */
+    if (!rg->len) range_used(fs);
+    return taken(fs, *addr, 1);
 }
 
 int senfs_free_range(struct senfs *fs, uint64_t start, uint64_t len)

@@ -92,8 +92,11 @@ Inside a transaction the free-space tree is not changed at all:
 
 - **Allocating.** The allocator walks the free extents once per transaction, from where the last transaction
   stopped, round the device and back to that point. It reads a few extents ahead into a buffer of 64 ranges
-  and hands blocks out from the front. Everything behind the cursor is allocated, so no extra structure is
-  needed to remember what was taken. What was handed out is appended to an in-memory *allocation log*.
+  and hands out file data from the front of the first of them and tree nodes from its end, one block at a
+  time. The nodes that every commit writes then do not land between the data of a file that is being written,
+  which stays one run (100 MiB appended over 40 commits: 40 runs before, 1 now), and the two meet without a
+  gap when the range is used up. Everything behind the cursor is allocated, so no extra structure is needed
+  to remember what was taken. What was handed out is appended to an in-memory *allocation log*.
 - **Releasing.** Released ranges are appended to an in-memory *free queue*.
 
 At commit, `senfs_alloc_commit()` replays both lists into the free-space tree: allocated ranges are removed
@@ -223,7 +226,8 @@ the volume is still free; `test_crash` holds such refusals to exactly this limit
 
 **Available.** `senfs_info.avail_blocks` is the file data that writes can still take after a commit, never
 more: what is free (pending blocks included, a reservation commits to get them back), less the delete reserve,
-the commit bound of a one-block write and 16 blocks that commits release themselves, less a 256th for the
+the commit bound of a one-block write with the file and checksum trees a level higher than they are (filling
+the space can make them grow) and 16 blocks that commits release themselves, less a 256th for the
 data's own metadata. `free_blocks` includes all of that and is not what a program can use. On a full volume
 `avail_blocks` is 0 while `free_blocks` is the reserve and about half a MiB. Many small files need more
 metadata than the 256th: on 4 MiB and 128 MiB, 4 KiB files got 93 % of the figure an empty volume reported.
