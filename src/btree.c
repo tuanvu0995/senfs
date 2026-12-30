@@ -4,7 +4,8 @@
  * already written by the open transaction is changed in place), and room is made on the way down: insert
  * splits a full internal node before entering it, delete refills an internal node that could underflow, so
  * a change at the bottom never has to climb back up. Leaves hold values of different sizes and are split,
- * merged or evened out by used bytes.
+ * merged or evened out by used bytes. Replace changes the leaf in place when the value fits there and falls
+ * back to delete and insert when it does not.
  *
  * Every change starts with senfs_alloc_prefetch(), which reads the free-space tree; after that the
  * operation takes blocks only from memory. This is what makes it safe to change the free-space tree itself.
@@ -489,48 +490,59 @@ int senfs_bt_delete(struct senfs *fs, struct senfs_tree *t, const struct senfs_k
 
 /* ---- replace ---- */
 
-/* Overwrite the value of an existing key with one of the same length: only the path is copied. */
-static int overwrite(struct senfs *fs, struct senfs_tree *t, const struct senfs_key *k, const void *val,
-                     uint32_t len)
+#define PUT_NEEDS_ROOM 1                                 /* put_in_leaf(): nothing stored, the leaf cannot take it */
+
+/* Store the value of k, new or instead of the one it has, when its leaf can take that as it is: with room for
+ * what is added and, for a shorter value, without getting too empty. One walk; only the path is copied. */
+static int put_in_leaf(struct senfs *fs, struct senfs_tree *t, const struct senfs_key *k, const void *val,
+                       uint32_t len)
 {
     struct senfs_node *node, *child;
-    unsigned pos, vlen;
-    bool exact;
+    unsigned pos, old, used;
+    bool exact, last = true;                             /* last: on the rightmost path of the tree */
     int r;
 
     r = cow_root(fs, t, &node);
     if (r) return r;
     while (senfs_level(node->d) > 0) {
         pos = senfs_node_search(node->d, k, &exact);
-        if (!exact && pos == 0) return SENFS_ERR_CORRUPT;
-        r = cow_child(fs, t, node, exact ? pos : pos - 1, &child);
+        if (!exact && pos == 0) senfs_int_set_key(node->d, 0, k);    /* smaller than everything: lower the bound */
+        else if (!exact) pos--;
+        last = last && pos + 1 == senfs_nitems(node->d);
+        r = cow_child(fs, t, node, pos, &child);
         if (r) return r;
         node = child;
     }
     pos = senfs_node_search(node->d, k, &exact);
-    if (!exact) return SENFS_ERR_CORRUPT;
-    if (len) memcpy((uint8_t *)senfs_leaf_val(node->d, pos, &vlen), val, len);
+    used = senfs_leaf_used(node->d);
+    if (!exact) {
+        if (SENFS_LEAF_CAP - used < SENFS_SLOT_SIZE + len) return PUT_NEEDS_ROOM;
+        senfs_leaf_insert(node->d, pos, k, val, len);
+        return 0;
+    }
+    senfs_leaf_val(node->d, pos, &old);
+    if (len > old ? SENFS_LEAF_CAP - used < len - old
+                  : node->addr != t->addr && !last && used - (old - len) < SENFS_LEAF_MIN) {
+        return PUT_NEEDS_ROOM;
+    }
+    senfs_leaf_replace(node->d, pos, val, len);
     return 0;
 }
 
 int senfs_bt_put(struct senfs *fs, struct senfs_tree *t, const struct senfs_key *k, const void *val,
                  uint32_t len)
 {
-    uint32_t old = 0;
     int r;
 
     if (len > SENFS_MAX_VALUE || !t->exists) return SENFS_ERR_INVAL;
-    r = senfs_bt_lookup(fs, t, k, SENFS_EQ, NULL, NULL, 0, &old);
-    if (r == SENFS_ERR_NOENT) return senfs_bt_insert(fs, t, k, val, len);
-    if (r) return senfs_tx_fail(fs, r);
-    if (old != len) {
-        r = senfs_bt_delete(fs, t, k);
-        return r ? r : senfs_bt_insert(fs, t, k, val, len);
-    }
     r = senfs_alloc_prefetch(fs, senfs_bt_cost(t));
     if (r) return senfs_tx_fail(fs, r);
     senfs_op_enter(fs);
-    return senfs_tx_fail(fs, overwrite(fs, t, k, val, len));
+    r = put_in_leaf(fs, t, k, val, len);
+    if (r != PUT_NEEDS_ROOM) return senfs_tx_fail(fs, r);
+    /* Rare: the leaf has to be split, or refilled from its neighbour. */
+    r = senfs_bt_delete(fs, t, k);
+    return r && r != SENFS_ERR_NOENT ? r : senfs_bt_insert(fs, t, k, val, len);
 }
 
 int senfs_bt_create(struct senfs *fs, struct senfs_tree *t)

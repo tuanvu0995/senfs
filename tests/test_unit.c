@@ -120,6 +120,44 @@ static void test_kv_basic(void)
     memdev_free(&m);
 }
 
+/* Values that change their length where they are: every key gets longer, shorter and empty in turns, in leaves
+ * that fill up and split and in ones that empty and merge, and the tree must hold exactly what was put. */
+static void test_kv_resize(void)
+{
+    enum { KEYS = 300, ROUNDS = 12 };
+    static const uint32_t sizes[] = { 0, 1, 40, 41, 7, 300, 0, 995, 64, 2, 500, 33 };
+    struct memdev m;
+    struct senfs *fs;
+    uint32_t have[KEYS], len;
+    uint8_t val[SENFS_MAX_VALUE], buf[SENFS_MAX_VALUE];
+
+    memdev_init(&m, BLOCKS);
+    REQUIRE(mkfs_default(&m) == 0);
+    REQUIRE((fs = mount_dev(&m, 0, 0, NULL)) != NULL);
+    for (unsigned round = 0; round < ROUNDS; round++) {
+        REQUIRE(senfs_tx_begin(fs) == 0);
+        for (unsigned i = 0; i < KEYS; i++) {
+            struct senfs_key k = K(1 + i % 7, i);
+
+            have[i] = sizes[(round + i * 5) % 12];
+            memset(val, (int)(round * 31 + i), sizeof(val));
+            CHECK(senfs_kv_put(fs, &k, val, have[i]) == 0);
+        }
+        for (unsigned i = 0; i < KEYS; i++) {
+            struct senfs_key k = K(1 + i % 7, i);
+
+            CHECK(senfs_kv_get(fs, &k, buf, sizeof(buf), &len) == 0 && len == have[i]);
+            memset(val, (int)(round * 31 + i), sizeof(val));
+            CHECK(memcmp(buf, val, have[i]) == 0);
+        }
+        CHECK(senfs_tx_commit(fs) == 0);
+        CHECK(fs_check(fs, "resize", NULL) == 0);
+    }
+    senfs_unmount(fs);
+    CHECK(t_mem_live == 0);
+    memdev_free(&m);
+}
+
 /* Reference counts: extents are cloned and dropped in every order; the checker recounts each time. */
 static void test_shared(void)
 {
@@ -418,6 +456,7 @@ int main(void)
     test_crc();
     test_mkfs_mount();
     test_kv_basic();
+    test_kv_resize();
     test_shared();
     test_generations();
     test_features();

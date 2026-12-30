@@ -275,6 +275,8 @@ unsigned senfs_leaf_item_size(const uint8_t *d, unsigned i);       /* slot plus 
 const uint8_t *senfs_leaf_val(const uint8_t *d, unsigned i, unsigned *len);
 void senfs_leaf_insert(uint8_t *d, unsigned pos, const struct senfs_key *k, const void *val, unsigned len);
 void senfs_leaf_delete(uint8_t *d, unsigned pos);
+/* Give item `pos` another value, of any length the leaf has room for. */
+void senfs_leaf_replace(uint8_t *d, unsigned pos, const void *val, unsigned len);
 /* Append items [from, to) of src to dst. */
 void senfs_leaf_append(uint8_t *dst, const uint8_t *src, unsigned from, unsigned to);
 /* Keep only items [from, to), using `scratch` (one block). */

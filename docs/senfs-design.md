@@ -67,8 +67,11 @@ A parent stores for each child its address and its generation. Reading a child v
 generation, tree id and level. A block that was never written (lost write) has the wrong generation, a block
 written to the wrong place has the wrong address, and a stale node of another tree has the wrong tree id.
 
-Replacing a value with one of the same size copies the path and overwrites in place; another size is a
-delete and an insert.
+Storing a value (`senfs_bt_put`, for a key that may or may not exist) is one walk that copies the path and
+changes the leaf in place: a new item is inserted, a value of another length moves the values below it. Only
+when the leaf has no room for what is added, or a shorter value would leave it under its minimum fill, is
+it a delete and an insert, which split or refill on their way down. Leaves are searched by comparing the
+stored keys as they lie; splitting or merging a leaf copies each item once.
 
 Keys that only grow (new inodes, pending extents, checksums of data allocated front to back) would leave
 every leaf half empty if a full leaf were always split in the middle. An item that goes behind everything in

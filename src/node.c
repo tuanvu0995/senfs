@@ -52,21 +52,30 @@ void senfs_node_key(const uint8_t *d, unsigned i, struct senfs_key *k)
 
 unsigned senfs_node_search(const uint8_t *d, const struct senfs_key *k, bool *exact)
 {
-    unsigned lo = 0, hi = senfs_nitems(d);
-    struct senfs_key cur;
+    unsigned lo = 0, hi = senfs_nitems(d), size = entry_size(d);
+    const uint8_t *first = d + SENFS_NODE_HDR;
 
     *exact = false;
     while (lo < hi) {
         unsigned mid = (lo + hi) / 2;
-        int c;
+        const uint8_t *e = first + mid * size;
+        uint64_t obj = senfs_get64(e), off;
+        bool less;
 
-        senfs_node_key(d, mid, &cur);
-        c = senfs_key_cmp(&cur, k);
-        if (c == 0) {
-            *exact = true;
-            return mid;
+        /* Most steps are decided by the object alone. */
+        if (obj != k->obj) {
+            less = obj < k->obj;
+        } else if (e[8] != k->type) {
+            less = e[8] < k->type;
+        } else {
+            off = senfs_get64(e + 9);
+            if (off == k->off) {
+                *exact = true;
+                return mid;
+            }
+            less = off < k->off;
         }
-        if (c < 0) lo = mid + 1;
+        if (less) lo = mid + 1;
         else hi = mid;
     }
     return lo;
@@ -162,14 +171,42 @@ void senfs_leaf_delete(uint8_t *d, unsigned pos)
     set_nitems(d, n - 1);
 }
 
+void senfs_leaf_replace(uint8_t *d, unsigned pos, const void *val, unsigned len)
+{
+    unsigned n = senfs_nitems(d), old = slot_len(d, pos), low = data_start(d);
+    unsigned off = old ? slot_off(d, pos) : low;         /* an empty value has no place yet: it goes lowest */
+
+    if (old != len) {
+        /* The value keeps its end; the values below it move by the difference. */
+        memmove(d + low + old - len, d + low, off - low);
+        if (len < old) memset(d + low, 0, old - len);
+        for (unsigned i = 0; i < n; i++) {
+            if (i != pos && slot_len(d, i) && slot_off(d, i) < off) {
+                senfs_put16(entry(d, i) + 17, (uint16_t)(slot_off(d, i) + old - len));
+            }
+        }
+        off = off + old - len;
+        senfs_put16(entry(d, pos) + 17, (uint16_t)off);
+        senfs_put16(entry(d, pos) + 19, (uint16_t)len);
+    }
+    if (len) memcpy(d + off, val, len);
+}
+
 void senfs_leaf_append(uint8_t *dst, const uint8_t *src, unsigned from, unsigned to)
 {
-    struct senfs_key k;
+    unsigned n = senfs_nitems(dst), low = data_start(dst);
 
-    for (unsigned i = from; i < to; i++) {
-        senfs_node_key(src, i, &k);
-        senfs_leaf_insert(dst, senfs_nitems(dst), &k, src + slot_off(src, i), slot_len(src, i));
+    for (unsigned i = from; i < to; i++, n++) {
+        unsigned len = slot_len(src, i);
+        uint8_t *s = entry(dst, n);
+
+        low -= len;
+        memcpy(s, entry(src, i), 17);
+        senfs_put16(s + 17, (uint16_t)low);
+        senfs_put16(s + 19, (uint16_t)len);
+        memcpy(dst + low, src + slot_off(src, i), len);
     }
+    set_nitems(dst, n);
 }
 
 void senfs_leaf_keep(uint8_t *d, unsigned from, unsigned to, uint8_t *scratch)
