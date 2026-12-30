@@ -43,6 +43,25 @@ int senfs_extent_insert(struct senfs *fs, uint64_t ino, uint64_t b, uint64_t sta
     return senfs_bt_put(fs, senfs_ft(fs), &key, val, sizeof(val));
 }
 
+/* Map the file blocks [b, b + n) to the device blocks from `start`. When the extent before them ends at b in
+ * the file and at `start` on the device, that item grows instead: a file written piece after piece to blocks
+ * that follow each other keeps one item. A rewrite of an item of the same size: it costs a step no more than
+ * the insert it stands for. The item of a write-buffer slot that still grows is left alone (wbuf.c). */
+int senfs_extent_append(struct senfs *fs, uint64_t ino, uint64_t b, uint64_t start, uint64_t n)
+{
+    uint64_t fb, pstart, plen;
+
+    if (!senfs_extent_before(fs, ino, b, start, &fb, &pstart, &plen)) return senfs_extent_insert(fs, ino, b, start, n);
+    return senfs_extent_insert(fs, ino, fb, pstart, plen + n);
+}
+
+bool senfs_extent_before(struct senfs *fs, uint64_t ino, uint64_t b, uint64_t start, uint64_t *fb, uint64_t *pstart,
+                         uint64_t *plen)
+{
+    if (!b || extent_get(fs, ino, b - 1, SENFS_LE, fb, pstart, plen)) return false;
+    return *fb + *plen == b && *pstart + *plen == start && !senfs_wb_grows(fs, ino, *fb);
+}
+
 int senfs_map_lookup(struct senfs *fs, uint64_t ino, uint64_t b, uint64_t *phys, uint64_t *run)
 {
     uint64_t fb, start, len;
@@ -77,6 +96,7 @@ int senfs_unmap_step(struct senfs *fs, struct senfs_attr *a, uint64_t b, uint64_
     }
     phys = start + (b - fb);
     plen = fb + len - b < n ? fb + len - b : n;
+    if (plen > SENFS_STEP_BLOCKS) plen = SENFS_STEP_BLOCKS;     /* an extent may be long; a step stays bounded */
     r = senfs_ref_prefix(fs, phys, plen, 2, &plen);
     if (r) return r;
     tail = fb + len - (b + plen);
@@ -263,6 +283,8 @@ int senfs_write(struct senfs *fs, uint64_t ino, uint64_t off, const void *buf, s
                 continue;
             }
             nb = 1;                          /* a block on the device; what follows may be appended */
+            r = senfs_wb_close_joined(fs, ino);          /* the step may cut the extent such a slot grows */
+            if (r) return r;
         }
         /* Look first: a step into a hole replaces nothing and needs far less than an overwrite. The
          * reservation may commit, which does not change the mapping, so it is looked up again after. */
@@ -300,7 +322,7 @@ int senfs_write(struct senfs *fs, uint64_t ino, uint64_t off, const void *buf, s
             r = senfs_unmap_step(fs, &a, b, nb, &unmapped);
             if (!r && unmapped != nb) r = SENFS_ERR_CORRUPT;
         }
-        if (!r) r = senfs_extent_insert(fs, ino, b, start, nb);
+        if (!r) r = senfs_extent_append(fs, ino, b, start, nb);
         if (!r) r = senfs_csum_add(fs, start, nb, crcs);
         a.blocks += nb;
         if (pos + step > a.size) a.size = pos + step;
@@ -433,6 +455,7 @@ int senfs_clone_range(struct senfs *fs, uint64_t src, uint64_t src_off, uint64_t
         if (!r && old_run < n) n = old_run;
         if (!r && old) r = senfs_ref_prefix(fs, old, n, 2, &n);
         if (r) return r;
+        if (old && n > SENFS_STEP_BLOCKS) n = SENFS_STEP_BLOCKS;        /* what one step unmaps */
         /* Old and new device ranges that intersect change each other's reference runs: go block by block. */
         if (phys && old && phys < old + n && old < phys + n) n = 1;
         /* Take the new reference before the old one is dropped: they may be the same blocks. */
@@ -442,7 +465,7 @@ int senfs_clone_range(struct senfs *fs, uint64_t src, uint64_t src_off, uint64_t
             if (!r && done != n) r = SENFS_ERR_CORRUPT;
         }
         if (!r && phys) {
-            r = senfs_extent_insert(fs, dst, db + i, phys, n);
+            r = senfs_extent_append(fs, dst, db + i, phys, n);
             d.blocks += n;
         }
         reach = (db + i + n) * BLOCK < end ? (db + i + n) * BLOCK : end;

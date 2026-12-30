@@ -129,6 +129,26 @@ int senfs_wb_close(struct senfs *fs, uint64_t ino)
     return r;
 }
 
+int senfs_wb_close_joined(struct senfs *fs, uint64_t ino)
+{
+    int r = 0;
+
+    for (unsigned i = 0; !r && i < fs->wb_n; i++) {
+        if (fs->wb[i].got && fs->wb[i].ino == ino && fs->wb[i].pre) r = close_slot(fs, &fs->wb[i]);
+    }
+    return r;
+}
+
+bool senfs_wb_grows(const struct senfs *fs, uint64_t ino, uint64_t fb)
+{
+    for (unsigned i = 0; i < fs->wb_n; i++) {
+        const struct senfs_wslot *s = &fs->wb[i];
+
+        if (s->got && s->ino == ino && s->efb == fb && s->used < s->got) return true;
+    }
+    return false;
+}
+
 /* The slot that takes a write to file block b: b is mapped by it, or is the next one of its room. */
 static struct senfs_wslot *slot_for(struct senfs *fs, uint64_t ino, uint64_t b)
 {
@@ -172,7 +192,7 @@ static int slot_take(struct senfs *fs, uint64_t ino, uint64_t b, struct senfs_ws
  * still in a slot. One atomic step, as a step of senfs_write. */
 int senfs_wb_write(struct senfs *fs, uint64_t ino, uint64_t off, const uint8_t *src, size_t len, size_t *done)
 {
-    uint64_t b = off / BLOCK, end, start = 0, got = 0, want, first, base, used, newly, need;
+    uint64_t b = off / BLOCK, end, start = 0, got = 0, want, first, base, used, newly, need, efb, estart, pre;
     size_t in = (size_t)(off % BLOCK), n;
     struct senfs_wslot *s;
     struct senfs_attr a;
@@ -216,7 +236,16 @@ int senfs_wb_write(struct senfs *fs, uint64_t ino, uint64_t off, const uint8_t *
         if (r) return senfs_tx_fail(fs, r);
         first = b;
         used = 0;
+        /* Blocks that follow the file's last extent on the device too: the slot grows that item. */
+        if (!senfs_extent_before(fs, ino, b, start, &efb, &estart, &pre)) {
+            efb = b;
+            estart = start;
+            pre = 0;
+        }
     } else {
+        efb = s->efb;
+        estart = s->estart;
+        pre = s->pre;
         first = s->first;
         start = s->start;
         got = s->got;
@@ -228,7 +257,7 @@ int senfs_wb_write(struct senfs *fs, uint64_t ino, uint64_t off, const uint8_t *
     newly = end > used ? end - used : 0;
     if (newly) {
         memset(fs->crcs, 0, (size_t)newly * sizeof(fs->crcs[0]));
-        r = senfs_extent_insert(fs, ino, first, start, used + newly);
+        r = senfs_extent_insert(fs, ino, efb, estart, pre + used + newly);
         if (!r) r = senfs_csum_add(fs, start + used, newly, fs->crcs);
         a.blocks += newly;
     }
@@ -241,6 +270,9 @@ int senfs_wb_write(struct senfs *fs, uint64_t ino, uint64_t off, const uint8_t *
         s->ino = ino;
         s->first = first;
         s->start = start;
+        s->efb = efb;
+        s->estart = estart;
+        s->pre = pre;
         s->got = (uint32_t)got;
         s->used = s->lo = s->hi = 0;
     }

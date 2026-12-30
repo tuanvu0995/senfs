@@ -259,7 +259,10 @@ operation including the replacement of an existing target; a directory may not m
 anything not covered is a hole. A write never touches a block in use: it allocates new blocks, writes the
 data to them at once, and replaces the extent items in the same transaction. The commit flushes before it
 writes the superblock, so committed metadata never points at unwritten data, and after a crash a file holds
-either the old or the new content of each committed step. A write that covers part of a block reads the old
+either the old or the new content of each committed step. Data that lands right behind the file's last
+extent, in the file and on the device, makes that extent item longer instead of adding one, so a file written
+front to back has one item for every run of blocks the device gave it, whatever the size of the writes. A
+write that covers part of a block reads the old
 block and writes the merged block to a new place. The old device blocks lose one reference: they are released
 if that was the last one. `senfs_sync` (fsync) is a commit.
 
@@ -271,7 +274,8 @@ someone stay allocated. A clone has its own inode: owner, mode, times and later 
 
 **Steps, and what a power loss leaves.** A large write, truncate, range clone or deletion is cut into steps.
 One step changes the mapping of a run of file blocks that was a single hole or part of a single extent with
-at most two runs of equal reference count, and at most 64 blocks. That bounds its cost, so each step is
+at most two runs of equal reference count, and at most 64 blocks (an extent may be much longer than that: it
+is then cut, shared or released 64 blocks a step). That bounds its cost, so each step is
 reserved and atomic, and each leaves the inode consistent. The library may commit between two steps (when
 the dirty cap is reached or to recover space), so these operations are not atomic as a whole:
 
@@ -326,7 +330,9 @@ end of one file. The blocks that hold data are mapped into the file at once, wit
 checksum items like any written data; only their content is still in memory and their checksums are
 placeholders. The rest of the run is allocated and not mapped: room for what comes next. A file's first run
 is what the write needs, each following one twice the last, up to the slot; so a small file takes no more
-than it needs, and files appended in turns still get long runs. Nothing in the format changes.
+than it needs, and files appended in turns still get long runs. A run that begins where the file's last
+extent ends is joined to that extent: the slot then makes that item longer, and is closed before anything
+else cuts the item. Nothing in the format changes.
 
 **What is buffered.** A write shorter than a slot, where it appends to the file (it starts beyond the last
 block the file reaches) or changes blocks that are still in a slot. No committed state refers to a slot's
@@ -509,7 +515,7 @@ shared tree is tested the way file clones will use it.
 | `senfs.h` | public interface |
 | `senfs_format.h` | on-disk constants and little-endian accessors |
 | `senfs_internal.h` | structures and prototypes shared inside the library |
-| `crc32c.c` | CRC32C, table-driven |
+| `crc32c.c` | CRC32C: the processor's instructions (ARM64, x86-64) and tables |
 | `super.c` | superblock encode and decode, `mkfs`, mount, unmount |
 | `cache.c` | node cache, node verification |
 | `node.c` | node layout: keys, internal entries, slotted leaf |
@@ -582,7 +588,7 @@ and with the address and undefined-behaviour sanitizers, into
 | `test_repair` | one class of repairable damage per case (unreadable or wrong free-space tree and shared tree, wrong counters, link count, directory size, entry without inode, inode without entry, missing back reference, orphan item without inode, missing checksums, several at once): a report-only run changes nothing, a writing run ends with a clean checker and every file intact, a file that lost its place is in `/lost+found` under its name. A destroyed file-tree leaf is refused and named while the other inodes stay readable; a damaged data block is listed with its path; a repair cut by power loss at every flush is finished by a second run |
 | `test_full` | a 128 MiB and a 2 GiB volume filled without a sync, by one file and by many: all but the reserve and 1 MiB is usable, 1000 further refused writes commit almost never, delete and truncate work. The commit a reservation makes: a power cut at every write around it, and a failed write, flush or allocation at calls on the way |
 | `test_enospc` | fill a 16 MiB volume until refused, delete everything, repeat: refusals change nothing, deletes never fail, commits never fail, space comes back. Then with files: clones until the files together exceed the device, overwrites of shared ranges until refused, every byte verified, everything deleted |
-| `test_wbuf` | the write buffer on purpose: appends become few large writes, two files and more files than slots appended in turns, clone, truncate, holes and removal with data in a slot, abort, a failure at every device write, a volume filled to the last block, a mount without the memory |
+| `test_wbuf` | the write buffer on purpose: appends become few large writes, two files and more files than slots appended in turns, clone, truncate, holes and removal with data in a slot, abort, a failure at every device write, a volume filled to the last block, a mount without the memory; extents much longer than a step: one item per run of blocks, then overwritten, cloned, cut and released |
 | `test_golden` | `tests/golden-v1.simg`, written by format version 1, mounts, is clean, holds the recorded content (key-value items and a file tree with a symlink, a hard link and a cloned pair) and can be written to |
 
 ## 15. Planned

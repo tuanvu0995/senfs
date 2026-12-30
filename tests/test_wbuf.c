@@ -115,6 +115,20 @@ static uint64_t pieces(struct senfs *fs, uint64_t ino)
     }
 }
 
+/* Extent items of the file. */
+static uint64_t items(struct senfs *fs, uint64_t ino)
+{
+    uint64_t b = 0, n = 0;
+
+    for (;;) {
+        uint64_t phys, run;
+
+        if (senfs_map_lookup(fs, ino, b, &phys, &run) || (!phys && run == UINT64_MAX)) return n;
+        n += phys != 0;
+        b += run;
+    }
+}
+
 static void done(struct senfs *fs)
 {
     CHECK(senfs_sync(fs) == 0);
@@ -208,6 +222,61 @@ static void with_a_slot_open(void)
     /* A file removed with data in a slot. */
     CHECK(append(fs, make(fs, "tmp"), 4, 0, 2000) == 0);
     CHECK(senfs_unlink(fs, ROOT, "tmp", 3, 0) == 0);
+    done(fs);
+}
+
+/* A file written piece after piece to blocks that follow each other has one extent item, however long, and
+ * everything that cuts, shares or releases part of a long extent works in steps. */
+static void long_extents(uint64_t wbuf, size_t piece)
+{
+    struct senfs *fs = fresh(wbuf, BLOCKS);
+    uint64_t a = make(fs, "a"), copy, len = 3u << 20, bytes;
+    struct senfs_attr init = { .mode = SENFS_S_IFREG | 0644 }, cut = { .size = (1u << 20) + 5000 }, at;
+    static uint8_t patch[3 * 4096];
+    uint8_t back[16];
+    size_t got;
+
+    CHECK(senfs_sync(fs) == 0);
+    for (uint64_t off = 0; off < len; off += piece) CHECK(append(fs, a, 1, off, piece) == 0);
+    CHECK(holds(fs, a, 1, len));
+    printf("  long extents, buffer %llu, pieces of %zu: %llu extent items, %llu runs\n", (unsigned long long)wbuf,
+           piece, (unsigned long long)items(fs, a), (unsigned long long)pieces(fs, a));
+    CHECK(items(fs, a) == pieces(fs, a));
+    CHECK(senfs_sync(fs) == 0 && fs_check(fs, "long", NULL) == 0);
+
+    /* More appended after a commit, with a slot open and joined to the long extent; then a write into the
+     * old part of that extent, and one that the slot holds. */
+    for (uint64_t off = len; off < len + 40000; off += 1000) CHECK(append(fs, a, 1, off, 1000) == 0);
+    memset(patch, 0xEE, sizeof(patch));
+    CHECK(senfs_write(fs, a, 70000, patch, 10) == 0);
+    CHECK(senfs_write(fs, a, len + 100, patch, 10) == 0);
+    CHECK(append(fs, a, 1, len + 40000, 1000) == 0);
+    CHECK(senfs_read(fs, a, 70000, back, 16, &got) == 0 && got == 16 && back[0] == 0xEE && back[9] == 0xEE &&
+          back[10] == byte_at(1, 70010));
+    CHECK(senfs_read(fs, a, len + 100, back, 16, &got) == 0 && got == 16 && back[9] == 0xEE &&
+          back[10] == byte_at(1, len + 110));
+    CHECK(append(fs, a, 1, 70000, 10) == 0 && append(fs, a, 1, len + 100, 10) == 0);
+    CHECK(holds(fs, a, 1, len + 41000));
+    CHECK(senfs_sync(fs) == 0 && fs_check(fs, "long patched", NULL) == 0);
+
+    /* A clone shares the long extents; a write of several blocks into the copy cuts one of them. */
+    CHECK(senfs_clone_file(fs, a, ROOT, "copy", 4, &init, 0, &copy) == 0);
+    CHECK(items(fs, copy) == items(fs, a));
+    CHECK(senfs_write(fs, copy, 2u << 20, patch, sizeof(patch)) == 0);
+    CHECK(holds(fs, a, 1, len + 41000));
+    CHECK(senfs_read(fs, copy, (2u << 20) + 4096, back, 16, &got) == 0 && got == 16 && back[15] == 0xEE);
+    CHECK(senfs_exclusive_bytes(fs, copy, &bytes) == 0 && bytes == sizeof(patch));
+    CHECK(senfs_sync(fs) == 0 && fs_check(fs, "long cloned", NULL) == 0);
+
+    /* Cut inside a long extent, the original gone, the copy alone with what was shared. */
+    CHECK(senfs_setattr(fs, a, SENFS_SET_SIZE, &cut) == 0);
+    CHECK(holds(fs, a, 1, cut.size));
+    CHECK(senfs_getattr(fs, a, &at) == 0 && at.blocks == (cut.size + 4095) / 4096);
+    CHECK(append(fs, a, 1, cut.size, 9000) == 0 && holds(fs, a, 1, cut.size + 9000));
+    CHECK(senfs_unlink(fs, ROOT, "a", 1, 0) == 0);
+    CHECK(senfs_sync(fs) == 0 && fs_check(fs, "long cut", NULL) == 0);
+    CHECK(senfs_exclusive_bytes(fs, copy, &bytes) == 0 && bytes == (len + 41000 + 4095) / 4096 * 4096);
+    CHECK(senfs_unlink(fs, ROOT, "copy", 4, 0) == 0);
     done(fs);
 }
 
@@ -341,6 +410,10 @@ int main(void)
     in_turns(2);
     in_turns(9);
     with_a_slot_open();
+    long_extents(WBUF, 1024);
+    long_extents(WBUF, 65536);
+    long_extents(0, 65536);
+    long_extents(0, 4096);
     rollbacks();
     io_errors();
     full(WBUF, 1024);

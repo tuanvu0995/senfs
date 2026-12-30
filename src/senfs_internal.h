@@ -129,6 +129,7 @@ struct senfs_wslot {
     uint64_t ino;
     uint64_t first;                          /* file block that `start` holds */
     uint64_t start;                          /* device block */
+    uint64_t efb, estart, pre;               /* its extent item: key, device block, blocks before the slot's */
     uint32_t got, used;                      /* blocks allocated, of them mapped */
     uint32_t lo, hi;                         /* blocks [lo, hi) are not written yet; lo >= hi: none */
     uint64_t stamp;                          /* last use, to pick the slot to close */
@@ -428,6 +429,11 @@ int senfs_map_lookup(struct senfs *fs, uint64_t ino, uint64_t b, uint64_t *phys,
  * 2 pieces); *done >= 1 is how many blocks were handled. Updates a->blocks, not the inode item. */
 int senfs_unmap_step(struct senfs *fs, struct senfs_attr *a, uint64_t b, uint64_t n, uint64_t *done);
 int senfs_extent_insert(struct senfs *fs, uint64_t ino, uint64_t b, uint64_t start, uint64_t len);
+/* The same, joined to the extent before it when the two touch in the file and on the device. */
+int senfs_extent_append(struct senfs *fs, uint64_t ino, uint64_t b, uint64_t start, uint64_t n);
+/* Is there such an extent before file block b and device block `start`? Then *fb, *pstart, *plen are it. */
+bool senfs_extent_before(struct senfs *fs, uint64_t ino, uint64_t b, uint64_t start, uint64_t *fb, uint64_t *pstart,
+                         uint64_t *plen);
 int senfs_truncate(struct senfs *fs, uint64_t ino, uint64_t size);
 /* Remove every extent from file block `first` on, in steps; then the truncate orphan item, if any. */
 int senfs_truncate_finish(struct senfs *fs, uint64_t ino, uint64_t first);
@@ -459,6 +465,10 @@ void senfs_wb_drop(struct senfs *fs);
 unsigned senfs_wb_open(const struct senfs *fs);
 int senfs_wb_flush(struct senfs *fs, uint64_t ino);
 int senfs_wb_close(struct senfs *fs, uint64_t ino);
+/* Close the slots of the file whose extent item also maps blocks from before the slot. */
+int senfs_wb_close_joined(struct senfs *fs, uint64_t ino);
+/* Does an open slot with room left keep the extent item (ino, fb)? It rewrites that item as it fills. */
+bool senfs_wb_grows(const struct senfs *fs, uint64_t ino, uint64_t fb);
 int senfs_wb_write(struct senfs *fs, uint64_t ino, uint64_t off, const uint8_t *src, size_t len, size_t *done);
 
 /* fscheck.c: the file tree part of the checker, driven by check.c for every item in key order. */
