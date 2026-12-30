@@ -145,7 +145,8 @@ define run_with_buffer
 endef
 
 # On an ARM64 build machine also the library as a kernel builds it: both checksum versions behind the switch
-# (every processor that runs this has the instructions, or the run stops with an illegal instruction).
+# (every processor that runs this has the instructions, or the run stops with an illegal instruction). An
+# x86-64 build machine needs no second build: its plain build already holds both.
 ifneq ($(filter arm64 aarch64,$(shell uname -m)),)
 SWITCH_TEST := $(BUILD)/switch/test_crc32c
 endif

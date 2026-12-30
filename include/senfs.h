@@ -439,7 +439,8 @@ int senfs_check(struct senfs *fs, const struct senfs_check_opts *opts, struct se
 /* CRC32C (Castagnoli). Start with crc = 0; feed the previous result to continue. */
 uint32_t senfs_crc32c(uint32_t crc, const void *data, size_t len);
 
-/* Where the library holds both versions of senfs_crc32c() (built for ARM64 without the CRC32 extension), use
+/* Where the library holds both versions of senfs_crc32c() (built for ARM64 without the CRC32 extension or for
+ * x86-64 without SSE4.2), use
  * the processor's instructions if `have` is true. The default is the table version, which runs on every
  * processor. Pass true only if every processor the library will run on has the instructions. Call before any
  * other call of the library, not while one runs. Returns whether the instructions are used; where the version

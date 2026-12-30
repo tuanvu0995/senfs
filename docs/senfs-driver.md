@@ -31,6 +31,7 @@ with identical results:
 | Version | Size | 4 KiB blocks, Apple M-series host, `-O2` |
 |---|---|---|
 | the ARM64 CRC32C instructions | about 130 bytes | about 8400 MB/s |
+| the x86-64 CRC32 instructions (SSE4.2), same host under Rosetta | about 130 bytes | about 6900 MB/s (tables there: about 1600 MB/s) |
 | tables, slicing by 8 | 8 KiB of `const` tables | about 2000 MB/s |
 
 What the library holds is decided by how it is compiled:
@@ -39,6 +40,8 @@ What the library holds is decided by how it is compiled:
 |---|---|
 | ARM64 with the CRC32 extension (`__ARM_FEATURE_CRC32`) | the instructions; **faults on a processor without them** |
 | ARM64 without it (`+nocrc` in `-mcpu` or `-march`) | both, the tables until the driver asks for the instructions |
+| x86-64 with SSE4.2 (`__SSE4_2__`) | the instructions; **faults on a processor without them** |
+| x86-64 without it (plain `-march=x86-64`) | both, the tables until the driver asks for the instructions |
 | anything else, or `-DSENFS_CRC32C_PORTABLE` | the tables |
 
 The extension is optional in ARMv8.0. A kernel that is to run on any ARM64 processor is compiled with `+nocrc`
@@ -51,6 +54,11 @@ senfs_crc32c_use_instructions(cpu_has_crc32);   /* ID_AA64ISAR0_EL1, bits 19:16,
 It returns whether the instructions are used. Pass true only if every core has them. The SenOS ARM64 build
 does this (`-mcpu=cortex-a53+nocrc`, `fs/senfs_drv.c`). The instructions use the general registers only, so
 `-mgeneral-regs-only` is fine.
+
+The same holds for x86-64: SSE4.2 is not part of the base instruction set, so a kernel for any PC is compiled
+without it and passes what CPUID says (leaf 1, ECX bit 20). The two instructions are written out in the
+library rather than taken from the compiler's SSE header, so they need neither `-msse4.2` nor the vector
+registers.
 
 ## 2. The block device
 

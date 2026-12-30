@@ -1,6 +1,6 @@
 /* SenFS CRC32C: every version of senfs_crc32c gives what the plain byte-by-byte definition gives, for any
- * start address and length. The library is linked as built (the ARM64 instructions where the build machine
- * has them; tables in the sanitizer build); the table version is also compiled into this test.
+ * start address and length. The library is linked as built (the processor's instructions where the build
+ * machine has them; tables in the sanitizer build); the table version is also compiled into this test.
  *
  * Usage: test_crc32c [seed] */
 #include <stdio.h>
@@ -74,9 +74,9 @@ int main(int argc, char **argv)
     for (int pass = 0; pass < 3; pass++) {
         if (pass) {
             bool used = senfs_crc32c_use_instructions(pass == 1);
-#if defined(__ARM_FEATURE_CRC32) && !defined(SENFS_TEST_PORTABLE_LIBRARY)
+#if (defined(__ARM_FEATURE_CRC32) || defined(__SSE4_2__)) && !defined(SENFS_TEST_PORTABLE_LIBRARY)
             CHECK(used);
-#elif defined(__aarch64__) && !defined(SENFS_TEST_PORTABLE_LIBRARY)
+#elif (defined(__aarch64__) || defined(__x86_64__)) && !defined(SENFS_TEST_PORTABLE_LIBRARY)
             CHECK(used == (pass == 1));
 #else
             CHECK(!used);
